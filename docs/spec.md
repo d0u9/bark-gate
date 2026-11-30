@@ -135,17 +135,24 @@ POST /push/<audience>?k=<token>                     # via: url, body as above
 - **The GET risk**: link previews and browser prefetch visit URLs automatically.
   A url-mode GET push link pasted into a chat app may be triggered once. This is
   an inherent cost of the url mode and must be written in the README.
-- **Content-Type**: a POST must have Content-Type `application/json`; any other
-  type returns 415.
+- **Content-Type**: a POST must have media type `application/json`; parameters
+  such as `charset=utf-8` are accepted (parse with `mime.ParseMediaType`). Any
+  other type returns 415.
+- **Malformed input**: a body that is not a JSON object, or a `title`, `body`
+  or `subtitle` that is not a string, returns 400.
 - **Field allowlist**: only `title`, `body`, and `subtitle` are accepted.
   - Every other field is dropped without an error, and the drop is counted in
     the log.
   - Dropped fields include: `device_key`, `device_keys`, `level`, `url`, `call`,
     `sound`, `icon`, `group`, `ciphertext`.
   - `body` is required.
-  - Length is measured in UTF-8 bytes, with configurable limits: by default
-    `title` and `subtitle` 256 bytes each, `body` 4 KiB. Over the limit returns
-    400; values are never truncated.
+  - Length is measured in UTF-8 bytes, with limits configurable under
+    `limits` (§7): by default `title` and `subtitle` 256 bytes each, `body`
+    3072 bytes. Over the limit returns 400; values are never truncated.
+  - Why 3072: APNs rejects payloads over 4096 bytes, and bark-server does not
+    check the size itself. Its payload also carries `aps` keys, `sound`,
+    `category`, `thread-id` and every extension field, and JSON escaping can
+    grow the text. Larger limits make long pushes fail at APNs with 502.
 - **Forced fields**: the `set` in the principal's policy (for example
   `level: timeSensitive`, `group: monitor`) is filled in by bark-gate and cannot
   be overridden by the sender.
@@ -158,8 +165,11 @@ POST /push/<audience>?k=<token>                     # via: url, body as above
 - **Body limit**: 16 KiB; over the limit returns 413.
 - **Success**: returns 200 with the body `{"ok":true}` only. bark-server's
   response is not passed through.
-- **Upstream failure**: returns 502 without passing through the upstream error.
-  See §6 for the rules.
+- **Upstream failure**: returns 502 with an empty body, without passing through
+  the upstream error. See §6 for the rules.
+- **Caching**: every response, including 404 and `/healthz`, carries
+  `Cache-Control: no-store`, so a caching proxy or CDN never answers a GET push
+  from cache.
 
 ### Heartbeat
 
@@ -200,8 +210,9 @@ anyone noticing.
   on the next check. During an upstream outage alerts are delayed, never lost.
 - **Text**: in English; must include the principal name and the time of the last
   heartbeat, in UTC RFC 3339, for example
-  `host-a-monitor: heartbeat lost, last seen 2026-01-02T03:04:05Z`. On recovery
-  write `heartbeat restored`.
+  `host-a-monitor: heartbeat lost, last seen 2026-01-02T03:04:05Z`. On recovery:
+  `host-a-monitor: heartbeat restored, last seen 2026-01-02T04:10:00Z`, where
+  the time is the heartbeat that restored it.
 - **Several audiences**: merge and deduplicate the device keys of those
   audiences first, then send once.
 - **`set`**: watchdog pushes use `heartbeat.set`, configured separately from the
@@ -214,6 +225,10 @@ anyone noticing.
   - Config changes require a process restart. After a restart, new principals
     also start their grace period at startup, and removed principals are no
     longer checked.
+- **Single instance**: heartbeat state is per process. With several instances,
+  a heartbeat reaches only one of them and the others report it lost. A
+  deployment that uses heartbeats runs exactly one instance. Write this in the
+  README.
 
 ## 6. Calling bark-server
 
@@ -225,19 +240,39 @@ Content-Type: application/json
 ```
 
 - This is bark-server's native batch push endpoint; see its `docs/API_V2.md`.
+  It exists since bark-server v2.1.9, the minimum supported version.
+- bark-gate always sends `device_keys` as a JSON array, even for one key, so
+  every push uses the batch path and the batch response format below.
 - **One request**: the push endpoint targets one audience at a time, so it maps
   to one upstream request. Only the watchdog sends to several audiences at once;
   see §5 for the merge rule.
 - **Timeout**: must be set, for example 10 seconds.
 - **No retries**: a failed push returns 502, and the sender decides whether to
   resend. See §5 for watchdog retries.
-- **Success**: only when the HTTP status is 200 and the `code` in the JSON
-  response is also 200. bark-server may return HTTP 200 on error, with the error
-  in `code`.
-- **Partial failure**: for example, when one device key is no longer valid. v1
-  treats this as a full failure and returns 502. Before implementing, verify what
-  bark-server's batch endpoint returns on partial failure, then write it as a
-  test.
+- **Batch response** (verified against bark-server v2.4.0 source,
+  `route_push.go`): the batch path always answers HTTP 200 with top-level
+  `code` 200, even when some or all devices fail. Per-device results are in
+  `data`:
+
+  ```json
+  {"code": 200, "message": "success", "timestamp": 1700000000,
+   "data": [{"code": 200, "device_key": "EXAMPLEDEVICEKEY1"},
+            {"code": 400, "device_key": "EXAMPLEDEVICEKEY2", "message": "failed to get device token: ..."}]}
+  ```
+
+  Request-level errors (bad JSON, too many keys for bark-server's
+  `--max-batch-push-count`) return HTTP 400 with the same envelope and no
+  `data`.
+- **Success**: all of the following hold, otherwise the push failed:
+  - HTTP status is 200;
+  - the response is JSON with top-level `code` 200;
+  - `data` is an array with exactly one entry per device key sent;
+  - every entry has `code` 200.
+- **Partial failure**: any entry with `code` other than 200, for example a
+  device key that is unknown or whose token APNs rejected. v1 treats this as a
+  full failure and returns 502.
+- The response echoes device keys and APNs error text. Never log or return any
+  part of it.
 - **Request content**: only `title`, `body`, `subtitle`, the fields in `set`, and
   `device_keys`. No other field appears.
 
@@ -256,6 +291,11 @@ upstream:
   url: http://127.0.0.1:8081
   prefix: EXAMPLEPREFIX          # bark-server's url_prefix, without slashes
   timeout: 10s
+
+limits:                          # optional; these are the defaults
+  title: 256
+  subtitle: 256
+  body: 3072
 
 audiences:
   alice: [EXAMPLEDEVICEKEY1, EXAMPLEDEVICEKEY2]
@@ -297,6 +337,7 @@ item and the key, but never prints a secret value.
 - `set` keys must be in the allowlist, and `level` must be a valid value.
 - `heartbeat.timeout` must be at least 1 minute; every audience in
   `heartbeat.notify` must exist.
+- Each `limits` value must be a positive integer.
 - Unknown keys are an error, so typos are never silently ignored.
 
 ## 8. Rate limiting
@@ -304,8 +345,9 @@ item and the key, but never prints a secret value.
 - One token bucket per principal. `rate` is written like `30/min` or `5/s`;
   omitted means no limit.
 - Over the limit returns 429.
-- Heartbeat and push are counted separately; heartbeats do not consume the push
-  quota.
+- Heartbeat and push are counted separately: each principal has one bucket for
+  pushes and one for heartbeats, both at the principal's `rate`. Heartbeats do
+  not consume the push quota.
 - State is kept only in memory. This is a deliberate simplification and must be
   stated in a code comment: in a multi-instance deployment each instance counts
   separately.
@@ -321,16 +363,38 @@ item and the key, but never prints a secret value.
 - Do not trust `X-Forwarded-For`. bark-gate makes no decision by IP; source IP
   restrictions belong to the reverse proxy in front.
 - **Logging**
-  - One JSON object per line.
+  - One JSON object per line, written to stderr.
   - Record: time, principal name, audience name, method, path (without query),
     result status code, duration.
   - Never record: tokens, the query `k`, device keys, `upstream.prefix`, or push
     content.
   - On authentication failure the principal name is empty, and the attempted
     token is not recorded.
-- The docs must point out one deployment concern: the reverse proxy in front also
-  logs the full URI, so it must filter `k` out of the query. Give a Caddy example:
-  `log` with `format filter` and the `query` filter.
+- **Reverse proxy requirements.** bark-gate works behind any reverse proxy. The
+  docs state product-neutral requirements, and give tested examples (Caddy and
+  nginx at minimum) in `docs/reverse-proxy.md`, each with the version it was
+  verified on. The requirements:
+  - Route only `/push/`, `/heartbeat` and optionally `/healthz` to bark-gate.
+  - Expose bark-server only through an allowlist of registration paths
+    (`/<prefix>/register`, `/<prefix>/register/<key>`, `/<prefix>/ping`), or
+    not at all. Never forward `/<prefix>/*` as a whole: bark-server's `/push`,
+    legacy `/<device_key>/...` and `/mcp` endpoints all push without bark-gate.
+  - Keep bark-server listening on loopback or a private network only.
+  - Forward paths unchanged.
+  - Log the path without the query. The query of a url-mode GET holds both the
+    token and the push content, so removing only `k` is not enough.
+  - Scrub every log the proxy writes, not only the access log. Verified
+    behavior (2026-11-30): Caddy 2.11.9 site-level log filters do not apply to
+    `http.log.error`, which needs a filter on the default logger; nginx
+    1.31.10 writes the full request line and upstream URL to `error_log` at
+    level `error`, and cannot filter it.
+  - Do not log `Authorization` (Caddy redacts it unless `log_credentials` is
+    on), and do not add proxy basic auth on bark-gate paths, which would
+    collide with the Bearer header.
+  - Pass bodies up to 16 KiB, set the read timeout above `upstream.timeout`,
+    and do not cache or retry push requests.
+  - Restrict source addresses here if needed; bark-gate ignores
+    `X-Forwarded-For`.
 
 ## 10. Out of scope for v1
 
@@ -381,9 +445,12 @@ item and the key, but never prints a secret value.
   - A POST with the wrong Content-Type returns 415.
 - **Upstream**: simulate bark-server with `httptest`.
   - Assert field by field that the request body bark-server receives is correct.
-  - Upstream timeout, a 5xx response, HTTP 200 with a `code` other than 200, and
-    partial failure all make bark-gate return 502 without passing through
-    upstream content.
+  - Upstream timeout, a 5xx response, HTTP 200 with a top-level `code` other
+    than 200, a batch response where one or all entries fail, a `data` array of
+    the wrong length, and a non-JSON body all make bark-gate return 502 without
+    passing through upstream content.
+  - The fake bark-server returns the verified batch format from §6.
+- **Responses**: every response carries `Cache-Control: no-store`.
 - **Heartbeat**: with an injectable clock, cover:
   - Exactly one push after a timeout;
   - One push after recovery;
@@ -398,8 +465,10 @@ item and the key, but never prints a secret value.
 ## 13. Documentation
 
 - `README.md`: purpose, deployment (the diagram in §2), configuration (§7),
-  interface (§4), a reverse proxy example (Caddy, with log filtering), and the
-  security model.
+  interface (§4), reverse proxy requirements (§9) with a link to
+  `docs/reverse-proxy.md`, deployment notes (no TLS on trusted networks only,
+  Docker networking, single instance with heartbeats, minimum bark-server
+  version), and the security model.
 - The **security model** must state clearly what bark-gate protects against and
   what it does not:
   - A sender is compromised: only its own token leaks. The attacker can push only
@@ -410,11 +479,27 @@ item and the key, but never prints a secret value.
     is public in bark-server's source code, so an attacker can push directly,
     bypassing bark-gate.
   - With url tokens, link previews may trigger pushes by accident; see §4.
+  - A reverse proxy that forwards more of bark-server than the registration
+    allowlist bypasses bark-gate entirely; see §9.
+  - Device keys must stay secret from everyone, not only senders:
+    registering with an existing device key and a new device token replaces
+    the binding, so anyone with the prefix and a key can take over that
+    phone's pushes. bark-gate keeps keys out of senders' hands, but the
+    registration path itself is protected only by the prefix, as before.
+  - Rate limits and heartbeat state are per process.
 - `AGENTS.md`: the public repository rule in §0, build and test commands, and the
   design constraints in this document.
 
 ## 14. Left to the implementation
 
 - For url-mode GET pushes: decode non-ASCII query parameters (such as Chinese) as
-  UTF-8, and decide whether `+` means a space. Recommended: match the default
-  behavior of `net/url` and document it in the README.
+  UTF-8, and decide whether `+` means a space. Decided: match the default
+  behavior of `net/url` (`+` is a space, a literal plus is `%2B`), documented
+  in the README.
+
+## 15. Open questions
+
+- **bark-server basic auth.** bark-server can require HTTP basic auth on every
+  endpoint except `/ping`, `/register` and `/healthz` (`--user`,
+  `--password`). v1 cannot push to such a server. Candidate: optional
+  `upstream.user` and `upstream.password`, treated as secrets. Not decided.

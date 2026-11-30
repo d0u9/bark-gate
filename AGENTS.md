@@ -19,6 +19,9 @@ in this repository, even temporarily or in an untracked or ignored file.**
     `2001:db8::/32`;
   - device keys, tokens and prefixes: obvious placeholders such as
     `EXAMPLEDEVICEKEY1`, `EXAMPLETOKENHEADER0000000000000000`, `EXAMPLEPREFIX`.
+- The only real identifiers allowed are the repository's own path
+  (`github.com/d0u9/bark-gate`, used in links and the Go module path), the
+  LICENSE copyright line, and public upstream projects such as bark-server.
 - Do not read private repositories or local private configuration to find
   reference values. Reproduce bugs with invented data.
 - Check changes for private data before staging. Never bypass hooks
@@ -47,7 +50,8 @@ only where required, such as string literals in tests for non-English input
 - [docs/spec.md](docs/spec.md) is the v1 specification. Behavior follows it;
   §4–§8 are normative, §9 and §12 are acceptance criteria.
 - Do not add anything listed in spec §10 (out of scope), and do not add
-  features the spec does not ask for.
+  features the spec does not ask for. Spec §15 lists open questions; do not
+  implement them until the maintainer decides.
 - `group` means only Bark's notification grouping field. Recipients are always
   called audiences.
 - When the spec is unclear, ask the maintainer. Record confirmed decisions in
@@ -189,7 +193,8 @@ pass. If a change seems to require it, stop and ask the maintainer.**
    - Guard: the fake bark-server asserts the exact key set and values.
 7. **Hardened server** (§4, §9). `ReadHeaderTimeout`, `ReadTimeout`,
    `WriteTimeout` and `IdleTimeout` are set; the body is capped at 16 KiB; no
-   decision uses the client IP or `X-Forwarded-For`.
+   decision uses the client IP or `X-Forwarded-For`; every response carries
+   `Cache-Control: no-store`.
 8. **Dependencies** (§11). Only the standard library, plus `gopkg.in/yaml.v3`.
    - Guard: a test fails if `go.mod` requires any other module.
 
@@ -210,6 +215,9 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o dist/bark-gate_linux_arm64 ./c
 
 - Config format changes update the README, the example config and the example
   config's load test together.
+- Reverse proxy examples in [docs/reverse-proxy.md](docs/reverse-proxy.md)
+  are security-relevant. Change one only after testing it as that page
+  describes, and update its tested version and date.
 - Add focused synthetic tests for changed behavior. Tests use `httptest` for
   bark-server; no real networks, credentials or deployments.
 - Do not install or deploy anything to test a change.
