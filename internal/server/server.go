@@ -1,0 +1,190 @@
+// Package server is bark-gate's HTTP interface (spec §4, §9).
+//
+// Routing is done by hand on the path alone: ServeMux would answer 405 or
+// redirect before authentication, and its 404 has a body.
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/d0u9/bark-gate/internal/access"
+	"github.com/d0u9/bark-gate/internal/push"
+	"github.com/d0u9/bark-gate/internal/ratelimit"
+)
+
+// maxBody is the request body limit (spec §4).
+const maxBody = 16 << 10
+
+// Options are a Server's dependencies.
+type Options struct {
+	Directory *access.Directory
+	Limits    push.Limits
+	Sender    push.Sender
+	Rates     map[string]ratelimit.Rate // by principal; absent means no limit
+	Logger    *slog.Logger
+	Now       func() time.Time
+}
+
+// Server handles HTTP requests. Create it with New.
+type Server struct {
+	Options
+	pushBuckets map[string]*ratelimit.Bucket
+}
+
+// New returns a Server.
+func New(o Options) *Server {
+	s := &Server{Options: o, pushBuckets: map[string]*ratelimit.Bucket{}}
+	for name, r := range o.Rates {
+		s.pushBuckets[name] = ratelimit.NewBucket(r)
+	}
+	return s
+}
+
+// HTTPServer wraps h with the timeouts spec §9 requires. Writes may last as
+// long as one upstream request plus a margin.
+func HTTPServer(addr string, h http.Handler, upstreamTimeout time.Duration) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      upstreamTimeout + 10*time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+}
+
+// reply is a handler's outcome. Every response is written by ServeHTTP, so
+// all of them share headers and logging.
+type reply struct {
+	status      int
+	body        string
+	contentType string
+	principal   string // empty unless authorized
+	audience    string
+	dropped     int
+}
+
+// denied is the one response for every authentication and ACL failure.
+var denied = reply{status: http.StatusNotFound}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	start := s.Now()
+	var rep reply
+	switch path := r.URL.Path; {
+	case path == "/healthz":
+		rep = reply{status: http.StatusOK, body: "ok", contentType: "text/plain; charset=utf-8"}
+	case strings.HasPrefix(path, "/push/"):
+		rep = s.push(r, strings.TrimPrefix(path, "/push/"))
+	default:
+		rep = denied
+	}
+
+	h := w.Header()
+	h.Set("Cache-Control", "no-store")
+	if rep.contentType != "" {
+		h.Set("Content-Type", rep.contentType)
+	}
+	w.WriteHeader(rep.status)
+	io.WriteString(w, rep.body)
+
+	// Path only: the query can hold the token and push content.
+	s.Logger.Info("request", "principal", rep.principal, "audience", rep.audience,
+		"method", r.Method, "path", r.URL.Path, "status", rep.status,
+		"duration", s.Now().Sub(start), "dropped", rep.dropped)
+}
+
+// credential extracts the token. Exactly one of the Authorization header
+// and the query parameter k must be present.
+func credential(r *http.Request, query url.Values) (access.Credential, bool) {
+	header, hasHeader := r.Header["Authorization"]
+	k, hasK := query["k"]
+	switch {
+	case hasHeader && !hasK && len(header) == 1:
+		token, ok := strings.CutPrefix(header[0], "Bearer ")
+		return access.Credential{Token: token, Via: access.ViaHeader}, ok
+	case hasK && !hasHeader && len(k) == 1:
+		return access.Credential{Token: k[0], Via: access.ViaURL}, true
+	}
+	return access.Credential{}, false
+}
+
+// methodAllowed applies the per-via method rules (spec §4).
+func methodAllowed(method string, via access.Via) bool {
+	return method == http.MethodPost || method == http.MethodGet && via == access.ViaURL
+}
+
+func (s *Server) push(r *http.Request, audience string) reply {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return denied
+	}
+	cred, found := credential(r, query)
+	if !found {
+		return denied
+	}
+	grant, allowed := s.Directory.Push(cred, audience)
+	if !allowed {
+		return denied
+	}
+	rep := reply{principal: grant.Principal, audience: audience}
+	fail := func(status int) reply { rep.status = status; return rep }
+
+	if !methodAllowed(r.Method, cred.Via) {
+		return fail(http.StatusMethodNotAllowed)
+	}
+	if !s.pushBuckets[grant.Principal].Allow(s.Now()) {
+		return fail(http.StatusTooManyRequests)
+	}
+	input, status := decode(r, query)
+	if status != 0 {
+		return fail(status)
+	}
+	msg, dropped, err := push.Build(input, s.Limits, grant.Set)
+	rep.dropped = dropped
+	if err != nil {
+		return fail(http.StatusBadRequest)
+	}
+	if s.Sender.Send(r.Context(), grant.Keys, msg) != nil {
+		return fail(http.StatusBadGateway)
+	}
+	rep.status, rep.body, rep.contentType = http.StatusOK, `{"ok":true}`, "application/json"
+	return rep
+}
+
+// decode reads the sender's fields: the query for GET, a JSON object for
+// POST. A non-zero status is the error response.
+func decode(r *http.Request, query url.Values) (map[string]any, int) {
+	if r.Method == http.MethodGet {
+		input := map[string]any{}
+		for k, v := range query {
+			if k != "k" {
+				input[k] = v[0]
+			}
+		}
+		return input, 0
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxBody))
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			return nil, http.StatusRequestEntityTooLarge
+		}
+		return nil, http.StatusBadRequest
+	}
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		return nil, http.StatusUnsupportedMediaType
+	}
+	var input map[string]any
+	if json.Unmarshal(body, &input) != nil || input == nil {
+		return nil, http.StatusBadRequest
+	}
+	return input, 0
+}
