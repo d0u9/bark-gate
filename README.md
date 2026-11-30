@@ -308,8 +308,8 @@ tested Caddy and nginx configs are in
 ## Logging
 
 bark-gate writes one JSON object per line to stderr. Each request logs time,
-principal, audience, method, path without query, status, duration in
-nanoseconds, and the number of dropped fields. Startup, shutdown, failed
+principal, audience, method, path without query, status, `duration_ms`
+(milliseconds, with two decimals) and the number of dropped fields. Startup, shutdown, failed
 watchdog alerts and errors from Go's HTTP server are logged the same way.
 
 It never logs tokens, `k`, device keys, `upstream.prefix`, `upstream.password`

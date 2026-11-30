@@ -380,7 +380,7 @@ item and the key, but never prints a secret value.
 - **Logging**
   - One JSON object per line, written to stderr.
   - Record: time, principal name, audience name, method, path (without query),
-    result status code, duration.
+    result status code, duration in milliseconds (`duration_ms`).
   - Never record: tokens, the query `k`, device keys, `upstream.prefix`, `upstream.password`, or push
     content.
   - On authentication failure the principal name is empty, and the attempted

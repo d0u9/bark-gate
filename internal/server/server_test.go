@@ -152,7 +152,7 @@ func TestPushHeader(t *testing.T) {
 	}
 	l := e.log.Lines(t)[0]
 	if l["principal"] != "host-a-monitor" || l["audience"] != "alice" || l["path"] != "/push/alice" ||
-		l["method"] != "POST" || l["status"] != 200.0 || l["dropped"] != 4.0 || l["duration"] == nil {
+		l["method"] != "POST" || l["status"] != 200.0 || l["dropped"] != 4.0 || l["duration_ms"] != 0.0 {
 		t.Errorf("log line %v", l)
 	}
 }
@@ -301,6 +301,16 @@ func TestHeartbeatAndPushRatesAreSeparate(t *testing.T) {
 	for i, want := range []int{204, 204, 429} {
 		if w := e.do(t, req{method: "GET", target: "/heartbeat?k=" + urlToken}); w.Code != want {
 			t.Errorf("heartbeat %d: got %d, want %d", i, w.Code, want)
+		}
+	}
+}
+
+func TestMilliseconds(t *testing.T) {
+	for d, want := range map[time.Duration]float64{
+		0: 0, 5 * time.Microsecond: 0.01, 12345678 * time.Nanosecond: 12.35, 2 * time.Second: 2000,
+	} {
+		if got := milliseconds(d); got != want {
+			t.Errorf("%v: got %v, want %v", d, got, want)
 		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
@@ -105,7 +106,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Path only: the query can hold the token and push content.
 	s.Logger.Info("request", "principal", rep.principal, "audience", rep.audience,
 		"method", r.Method, "path", r.URL.Path, "status", rep.status,
-		"duration", s.Now().Sub(start), "dropped", rep.dropped)
+		"duration_ms", milliseconds(s.Now().Sub(start)), "dropped", rep.dropped)
 }
 
 // methodAllowed applies the per-via method rules (spec §4).
@@ -216,4 +217,10 @@ func decode(r *http.Request, query url.Values) (map[string]any, int) {
 		return nil, http.StatusBadRequest
 	}
 	return input, 0
+}
+
+// milliseconds rounds d to two decimals; local requests often take less than
+// a millisecond, so whole numbers would all read 0.
+func milliseconds(d time.Duration) float64 {
+	return math.Round(float64(d)/float64(time.Millisecond)*100) / 100
 }
