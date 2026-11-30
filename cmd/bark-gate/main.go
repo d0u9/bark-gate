@@ -2,35 +2,118 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/d0u9/bark-gate/internal/config"
+	"github.com/d0u9/bark-gate/internal/server"
+	"github.com/d0u9/bark-gate/internal/upstream"
+	"github.com/d0u9/bark-gate/internal/watchdog"
 )
 
-func main() {
-	path := flag.String("config", "", "configuration file (required)")
-	check := flag.Bool("check", false, "validate the configuration and exit")
-	flag.Parse()
-	if *path == "" {
-		fmt.Fprintln(os.Stderr, "bark-gate: -config is required")
-		os.Exit(2)
-	}
+// version is set at build time with -ldflags "-X main.version=v1.2.3".
+var version = "dev"
 
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run is main without process globals, so tests can call it. It returns the
+// exit code.
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("bark-gate", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	path := flags.String("config", "", "configuration file (required)")
+	check := flags.Bool("check", false, "validate the configuration and exit")
+	showVersion := flags.Bool("version", false, "print the version and exit")
+	if flags.Parse(args) != nil {
+		return 2
+	}
+	if *showVersion {
+		fmt.Fprintln(stdout, version)
+		return 0
+	}
+	if *path == "" {
+		fmt.Fprintln(stderr, "bark-gate: -config is required")
+		return 2
+	}
 	f, err := os.Open(*path)
+	var cfg *config.Config
 	if err == nil {
-		_, err = config.Load(f)
+		cfg, err = config.Load(f)
 		f.Close()
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "bark-gate: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "bark-gate: %v\n", err)
+		return 1
 	}
 	if *check {
-		fmt.Println("configuration ok")
-		return
+		fmt.Fprintln(stdout, "configuration ok")
+		return 0
 	}
-	fmt.Fprintln(os.Stderr, "bark-gate: serving is not implemented yet")
-	os.Exit(1)
+
+	logger := slog.New(slog.NewJSONHandler(stderr, nil))
+	handler, wd := build(cfg, logger, time.Now)
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		logger.Error("listen failed", "error", err.Error())
+		return 1
+	}
+	srv := server.HTTPServer(handler, cfg.Upstream.Timeout, logger)
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+	logger.Info("listening", "addr", ln.Addr().String(), "version", version)
+
+	ticker := time.NewTicker(watchdog.Interval(cfg.Heartbeats))
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			if err := wd.Check(ctx, time.Now()); err != nil {
+				logger.Error("watchdog alert failed", "error", err.Error())
+			}
+		case err := <-served:
+			logger.Error("server stopped", "error", err.Error())
+			return 1
+		case <-ctx.Done():
+			// Long enough for the slowest allowed request: reading it, then
+			// waiting for bark-server.
+			shutdown, cancel := context.WithTimeout(context.Background(), srv.ReadTimeout+srv.WriteTimeout)
+			defer cancel()
+			if err := srv.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Error("shutdown failed", "error", err.Error())
+				return 1
+			}
+			logger.Info("stopped")
+			return 0
+		}
+	}
+}
+
+// build assembles the HTTP handler and the watchdog from a configuration.
+func build(cfg *config.Config, logger *slog.Logger, now func() time.Time) (*server.Server, *watchdog.Watchdog) {
+	u := cfg.Upstream
+	sender := upstream.New(u.URL, u.Prefix, u.User, u.Password, u.Timeout)
+	wd := watchdog.New(cfg.Heartbeats, sender, now())
+	return server.New(server.Options{
+		Directory: cfg.Directory,
+		Limits:    cfg.Limits,
+		Sender:    sender,
+		Rates:     cfg.Rates,
+		Watchdog:  wd,
+		Logger:    logger,
+		Now:       now,
+	}), wd
 }

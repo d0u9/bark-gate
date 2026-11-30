@@ -1,11 +1,8 @@
 package server
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +12,7 @@ import (
 	"time"
 
 	"github.com/d0u9/bark-gate/internal/access"
+	"github.com/d0u9/bark-gate/internal/barktest"
 	"github.com/d0u9/bark-gate/internal/push"
 	"github.com/d0u9/bark-gate/internal/ratelimit"
 	"github.com/d0u9/bark-gate/internal/watchdog"
@@ -28,49 +26,10 @@ const (
 // secrets must never appear in a log line or a response.
 var secrets = []string{"EXAMPLETOKEN", "EXAMPLEDEVICEKEY", "EXAMPLEPREFIX", "SECRET"}
 
-// newLog returns the logger every test uses. At cleanup it fails the test
-// if any secret was logged.
-func newLog(t *testing.T) (*slog.Logger, *bytes.Buffer) {
-	buf := &bytes.Buffer{}
-	t.Cleanup(func() {
-		for _, s := range secrets {
-			if strings.Contains(buf.String(), s) {
-				t.Errorf("log contains %s:\n%s", s, buf)
-			}
-		}
-	})
-	return slog.New(slog.NewJSONHandler(buf, nil)), buf
-}
-
-func logLines(t *testing.T, buf *bytes.Buffer) []map[string]any {
-	t.Helper()
-	var out []map[string]any
-	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
-		var m map[string]any
-		if err := json.Unmarshal([]byte(l), &m); err != nil {
-			t.Fatalf("log line is not JSON: %v", err)
-		}
-		out = append(out, m)
-	}
-	return out
-}
-
-// fakeSender records what it was asked to send.
-type fakeSender struct {
-	keys []string
-	msg  push.Message
-	err  error
-}
-
-func (f *fakeSender) Send(_ context.Context, keys []string, m push.Message) error {
-	f.keys, f.msg = keys, m
-	return f.err
-}
-
 type env struct {
 	srv    *Server
-	sender *fakeSender
-	log    *bytes.Buffer
+	sender *barktest.Sender
+	log    *barktest.Log
 }
 
 func newEnv(t *testing.T) env {
@@ -86,8 +45,8 @@ func newEnv(t *testing.T) env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logger, capture := newLog(t)
-	sender := &fakeSender{}
+	logger, capture := barktest.NewLog(t, secrets...)
+	sender := &barktest.Sender{}
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	// bob-shortcut's grace period has already run out at now.
 	wd := watchdog.New([]watchdog.Target{{Principal: "bob-shortcut", Timeout: 10 * time.Minute,
@@ -96,6 +55,15 @@ func newEnv(t *testing.T) env {
 		Rates: map[string]ratelimit.Rate{"bob-shortcut": {N: 2, Per: time.Minute}},
 		Now:   func() time.Time { return now }})
 	return env{srv, sender, capture}
+}
+
+// last returns the most recent send, or the zero value.
+func (e env) last() barktest.Sent {
+	all := e.sender.All()
+	if len(all) == 0 {
+		return barktest.Sent{}
+	}
+	return all[len(all)-1]
 }
 
 type req struct {
@@ -163,7 +131,7 @@ func TestDenialsAreIdentical(t *testing.T) {
 			t.Errorf("%s: got %d %v %q, want %d %v %q", name, w.Code, w.Header(), w.Body, ref.Code, ref.Header(), ref.Body)
 		}
 	}
-	if e.sender.keys != nil {
+	if e.last().Keys != nil {
 		t.Error("a denied request reached the sender")
 	}
 }
@@ -175,14 +143,14 @@ func TestPushHeader(t *testing.T) {
 	if w.Code != 200 || w.Body.String() != `{"ok":true}` || w.Header().Get("Content-Type") != json_ {
 		t.Fatalf("got %d %v %q", w.Code, w.Header(), w.Body)
 	}
-	if want := []string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2"}; !reflect.DeepEqual(e.sender.keys, want) {
-		t.Errorf("keys %v", e.sender.keys)
+	if want := []string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2"}; !reflect.DeepEqual(e.last().Keys, want) {
+		t.Errorf("keys %v", e.last().Keys)
 	}
 	want := push.Message{Title: "t", Body: "b", Set: push.Set{"level": "timeSensitive", "group": "monitor"}}
-	if !reflect.DeepEqual(e.sender.msg, want) {
-		t.Errorf("message %+v", e.sender.msg)
+	if !reflect.DeepEqual(e.last().Msg, want) {
+		t.Errorf("message %+v", e.last().Msg)
 	}
-	l := logLines(t, e.log)[0]
+	l := e.log.Lines(t)[0]
 	if l["principal"] != "host-a-monitor" || l["audience"] != "alice" || l["path"] != "/push/alice" ||
 		l["method"] != "POST" || l["status"] != 200.0 || l["dropped"] != 4.0 || l["duration"] == nil {
 		t.Errorf("log line %v", l)
@@ -196,18 +164,18 @@ func TestPushURL(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("GET: %d", w.Code)
 	}
-	if want := (push.Message{Title: "中文 标题", Body: "a+b"}); !reflect.DeepEqual(e.sender.msg, want) {
-		t.Errorf("GET message %+v", e.sender.msg)
+	if want := (push.Message{Title: "中文 标题", Body: "a+b"}); !reflect.DeepEqual(e.last().Msg, want) {
+		t.Errorf("GET message %+v", e.last().Msg)
 	}
-	if want := []string{"EXAMPLEDEVICEKEY3"}; !reflect.DeepEqual(e.sender.keys, want) {
-		t.Errorf("keys %v", e.sender.keys)
+	if want := []string{"EXAMPLEDEVICEKEY3"}; !reflect.DeepEqual(e.last().Keys, want) {
+		t.Errorf("keys %v", e.last().Keys)
 	}
 	// "+" in a query means a space (spec §14).
 	e.do(t, req{method: "GET", target: "/push/bob?k=" + urlToken + "&body=a+b%2Bc"})
-	if e.sender.msg.Body != "a b+c" {
-		t.Errorf("plus decoding: %q", e.sender.msg.Body)
+	if e.last().Msg.Body != "a b+c" {
+		t.Errorf("plus decoding: %q", e.last().Msg.Body)
 	}
-	if l := logLines(t, e.log)[0]; l["path"] != "/push/bob" {
+	if l := e.log.Lines(t)[0]; l["path"] != "/push/bob" {
 		t.Errorf("log path %v", l["path"])
 	}
 }
@@ -215,8 +183,8 @@ func TestPushURL(t *testing.T) {
 func TestPushURLPost(t *testing.T) {
 	e := newEnv(t)
 	w := e.do(t, req{method: "POST", target: "/push/bob?k=" + urlToken + "&title=SECRETquery", contentType: json_, body: `{"body":"b"}`})
-	if w.Code != 200 || e.sender.msg.Body != "b" || e.sender.msg.Title != "" {
-		t.Errorf("got %d %+v", w.Code, e.sender.msg)
+	if w.Code != 200 || e.last().Msg.Body != "b" || e.last().Msg.Title != "" {
+		t.Errorf("got %d %+v", w.Code, e.last().Msg)
 	}
 }
 
@@ -246,7 +214,7 @@ func TestErrorStatuses(t *testing.T) {
 		if w.Code != tc.want || w.Body.Len() != 0 {
 			t.Errorf("%s: got %d %q, want %d", name, w.Code, w.Body, tc.want)
 		}
-		if e.sender.keys != nil {
+		if e.last().Keys != nil {
 			t.Errorf("%s: reached the sender", name)
 		}
 	}
@@ -254,7 +222,7 @@ func TestErrorStatuses(t *testing.T) {
 
 func TestUpstreamFailure(t *testing.T) {
 	e := newEnv(t)
-	e.sender.err = errors.New("upstream: SECRET")
+	e.sender.SetErr(errors.New("upstream: SECRET"))
 	w := e.do(t, req{method: "POST", target: "/push/alice", auth: bearer, contentType: json_, body: `{"body":"b"}`})
 	if w.Code != 502 || w.Body.Len() != 0 || w.Header().Get("Content-Type") != "" {
 		t.Errorf("got %d %v %q", w.Code, w.Header(), w.Body)
@@ -286,8 +254,9 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestHTTPServerTimeouts(t *testing.T) {
-	s := HTTPServer("127.0.0.1:0", http.NotFoundHandler(), 10*time.Second)
-	if s.ReadHeaderTimeout <= 0 || s.ReadTimeout <= 0 || s.IdleTimeout <= 0 || s.WriteTimeout <= 10*time.Second {
+	logger, _ := barktest.NewLog(t)
+	s := HTTPServer(http.NotFoundHandler(), 10*time.Second, logger)
+	if s.ReadHeaderTimeout <= 0 || s.ReadTimeout <= 0 || s.IdleTimeout <= 0 || s.WriteTimeout <= 10*time.Second || s.ErrorLog == nil {
 		t.Errorf("timeouts: %+v", s)
 	}
 }
@@ -306,17 +275,17 @@ func TestHeartbeat(t *testing.T) {
 		t.Errorf("PUT: got %d", w.Code)
 	}
 	// The beat reached the watchdog: no lost alert although the grace period is over.
-	if err := e.srv.Watchdog.Check(context.Background(), e.srv.Now()); err != nil || e.sender.keys != nil {
-		t.Errorf("alert sent after heartbeat: %v %v", err, e.sender.keys)
+	if err := e.srv.Watchdog.Check(context.Background(), e.srv.Now()); err != nil || e.last().Keys != nil {
+		t.Errorf("alert sent after heartbeat: %v %v", err, e.last().Keys)
 	}
-	if l := logLines(t, e.log)[0]; l["principal"] != "bob-shortcut" || l["path"] != "/heartbeat" || l["status"] != 204.0 {
+	if l := e.log.Lines(t)[0]; l["principal"] != "bob-shortcut" || l["path"] != "/heartbeat" || l["status"] != 204.0 {
 		t.Errorf("log line %v", l)
 	}
 }
 
 func TestHeartbeatNotSeenWithoutBeat(t *testing.T) {
 	e := newEnv(t)
-	if err := e.srv.Watchdog.Check(context.Background(), e.srv.Now()); err != nil || e.sender.keys == nil {
+	if err := e.srv.Watchdog.Check(context.Background(), e.srv.Now()); err != nil || e.last().Keys == nil {
 		t.Errorf("no lost alert: %v", err)
 	}
 }

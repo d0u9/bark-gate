@@ -53,11 +53,12 @@ func New(o Options) *Server {
 }
 
 // HTTPServer wraps h with the timeouts spec §9 requires. Writes may last as
-// long as one upstream request plus a margin.
-func HTTPServer(addr string, h http.Handler, upstreamTimeout time.Duration) *http.Server {
+// long as one upstream request plus a margin. net/http's own errors go to
+// logger, so every log line stays JSON.
+func HTTPServer(h http.Handler, upstreamTimeout time.Duration, logger *slog.Logger) *http.Server {
 	return &http.Server{
-		Addr:              addr,
 		Handler:           h,
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      upstreamTimeout + 10*time.Second,

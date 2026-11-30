@@ -29,7 +29,12 @@ var allowed = map[string][]string{
 	"internal/upstream":  {"push"},
 	"internal/server":    {"access", "push", "ratelimit", "watchdog"},
 	"internal/config":    {"access", "push", "ratelimit", "watchdog"},
+	"internal/barktest":  {"push"},
 }
+
+// testOnly may be imported by _test.go files of any package, and by nothing
+// else.
+const testOnly = module + "/internal/barktest"
 
 // domain packages are plain logic: no HTTP.
 var domain = []string{"internal/push", "internal/ratelimit", "internal/access", "internal/watchdog"}
@@ -70,7 +75,14 @@ func imports(t *testing.T) map[string][]string {
 			out[rel] = []string{}
 		}
 		for _, imp := range f.Imports {
-			out[rel] = append(out[rel], strings.Trim(imp.Path.Value, `"`))
+			p := strings.Trim(imp.Path.Value, `"`)
+			if p == testOnly {
+				if !strings.HasSuffix(path, "_test.go") {
+					t.Errorf("%s: only test files may import %s", rel, p)
+				}
+				continue
+			}
+			out[rel] = append(out[rel], p)
 		}
 		return nil
 	})

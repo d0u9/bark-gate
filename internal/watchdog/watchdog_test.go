@@ -3,35 +3,19 @@ package watchdog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/d0u9/bark-gate/internal/barktest"
 	"github.com/d0u9/bark-gate/internal/push"
 )
 
-type sent struct {
-	keys []string
-	msg  push.Message
-}
-
-type fakeSender struct {
-	sent []sent
-	err  error
-}
-
-func (f *fakeSender) Send(_ context.Context, keys []string, m push.Message) error {
-	if f.err != nil {
-		return f.err
-	}
-	f.sent = append(f.sent, sent{keys, m})
-	return nil
-}
-
 var t0 = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
-func setup() (*Watchdog, *fakeSender) {
-	f := &fakeSender{}
+func setup() (*Watchdog, *barktest.Sender) {
+	f := &barktest.Sender{}
 	return New([]Target{{Principal: "host-a-monitor", Timeout: 10 * time.Minute,
 		Keys: []string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2"}, Set: push.Set{"group": "monitor"}}}, f, t0), f
 }
@@ -46,12 +30,12 @@ func check(t *testing.T, w *Watchdog, at time.Duration) {
 func TestGracePeriod(t *testing.T) {
 	w, f := setup()
 	check(t, w, 10*time.Minute)
-	if len(f.sent) != 0 {
-		t.Errorf("alert within grace period: %v", f.sent)
+	if len(f.All()) != 0 {
+		t.Errorf("alert within grace period: %v", f.All())
 	}
 	check(t, w, 10*time.Minute+time.Second)
-	if len(f.sent) != 1 || f.sent[0].msg.Body != "host-a-monitor: heartbeat lost, last seen 2026-01-02T03:04:05Z" {
-		t.Errorf("after grace period: %v", f.sent)
+	if len(f.All()) != 1 || f.All()[0].Msg.Body != "host-a-monitor: heartbeat lost, last seen 2026-01-02T03:04:05Z" {
+		t.Errorf("after grace period: %v", f.All())
 	}
 }
 
@@ -61,10 +45,10 @@ func TestLostOnceThenRestoredOnce(t *testing.T) {
 	for _, at := range []time.Duration{5, 12, 20, 60} {
 		check(t, w, at*time.Minute)
 	}
-	want := []sent{{[]string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2"},
-		push.Message{Body: "host-a-monitor: heartbeat lost, last seen 2026-01-02T03:05:05Z", Set: push.Set{"group": "monitor"}}}}
-	if !reflect.DeepEqual(f.sent, want) {
-		t.Fatalf("lost: got %v", f.sent)
+	want := []barktest.Sent{{Keys: []string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2"},
+		Msg: push.Message{Body: "host-a-monitor: heartbeat lost, last seen 2026-01-02T03:05:05Z", Set: push.Set{"group": "monitor"}}}}
+	if !reflect.DeepEqual(f.All(), want) {
+		t.Fatalf("lost: got %v", f.All())
 	}
 
 	w.Beat("host-a-monitor", t0.Add(61*time.Minute))
@@ -73,22 +57,22 @@ func TestLostOnceThenRestoredOnce(t *testing.T) {
 	for _, at := range []time.Duration{62, 63} {
 		check(t, w, at*time.Minute)
 	}
-	if len(f.sent) != 2 || f.sent[1].msg.Body != "host-a-monitor: heartbeat restored, last seen 2026-01-02T04:05:05Z" {
-		t.Errorf("restored: got %v", f.sent)
+	if len(f.All()) != 2 || f.All()[1].Msg.Body != "host-a-monitor: heartbeat restored, last seen 2026-01-02T04:05:05Z" {
+		t.Errorf("restored: got %v", f.All())
 	}
 }
 
 func TestFailedAlertIsRetried(t *testing.T) {
 	w, f := setup()
-	f.err = errors.New("upstream: timeout")
+	f.SetErr(errors.New("upstream: timeout"))
 	if err := w.Check(context.Background(), t0.Add(11*time.Minute)); err == nil {
 		t.Fatal("failed alert not reported")
 	}
-	f.err = nil
+	f.SetErr(nil)
 	check(t, w, 12*time.Minute)
 	check(t, w, 13*time.Minute)
-	if len(f.sent) != 1 || f.sent[0].msg.Body != "host-a-monitor: heartbeat lost, last seen 2026-01-02T03:04:05Z" {
-		t.Errorf("retry: got %v", f.sent)
+	if len(f.All()) != 1 || f.All()[0].Msg.Body != "host-a-monitor: heartbeat lost, last seen 2026-01-02T03:04:05Z" {
+		t.Errorf("retry: got %v", f.All())
 	}
 }
 
@@ -123,4 +107,45 @@ func TestConcurrentBeatAndCheck(t *testing.T) {
 		w.Check(context.Background(), t0.Add(time.Duration(i)*time.Minute))
 	}
 	<-done
+}
+
+// A loss alert that fails must still be sent after the principal recovers,
+// followed by the restored alert (spec §5: delayed, never lost).
+func TestAlertsSurviveRecoveryDuringOutage(t *testing.T) {
+	w, f := setup()
+	f.SetErr(errors.New("upstream: timeout"))
+	if w.Check(context.Background(), t0.Add(11*time.Minute)) == nil {
+		t.Fatal("failed alert not reported")
+	}
+	w.Beat("host-a-monitor", t0.Add(12*time.Minute))
+	w.Check(context.Background(), t0.Add(13*time.Minute))
+	f.SetErr(nil)
+	check(t, w, 14*time.Minute)
+	check(t, w, 15*time.Minute)
+	var got []string
+	for _, s := range f.All() {
+		got = append(got, s.Msg.Body)
+	}
+	want := []string{
+		"host-a-monitor: heartbeat lost, last seen 2026-01-02T03:04:05Z",
+		"host-a-monitor: heartbeat restored, last seen 2026-01-02T03:16:05Z",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// An alert that reached some device keys is not sent again.
+func TestPartialDeliveryIsNotRepeated(t *testing.T) {
+	w, f := setup()
+	f.SetErr(fmt.Errorf("upstream: %w", push.ErrPartial))
+	if err := w.Check(context.Background(), t0.Add(11*time.Minute)); !errors.Is(err, push.ErrPartial) {
+		t.Fatalf("partial delivery not reported: %v", err)
+	}
+	f.SetErr(nil)
+	check(t, w, 12*time.Minute)
+	check(t, w, 13*time.Minute)
+	if len(f.All()) != 0 {
+		t.Errorf("alert sent again: %v", f.All())
+	}
 }

@@ -75,6 +75,7 @@ lives in one place; a rule is defined once and every caller reuses it.
 | `internal/watchdog` | Heartbeat state machine; sends alerts through `push.Sender` (§5) |
 | `internal/upstream` | bark-server client implementing `push.Sender`; §6 success rules |
 | `internal/server` | HTTP: routing, 405/413/415, request decoding, the 404 response, access log (§4, §9) |
+| `internal/barktest` | Test doubles only: the fake bark-server, a recording `push.Sender`, and the capturing logger |
 
 New code goes into the package that owns its concern. If no package owns it,
 ask before adding one.
@@ -89,7 +90,10 @@ Dependencies point toward the domain, never back toward callers.
 | `access`, `watchdog`, `upstream` | `push` |
 | `server` | `access`, `push`, `ratelimit`, `watchdog` |
 | `config` | `access`, `push`, `ratelimit`, `watchdog` |
+| `barktest` | `push` |
 | `cmd/bark-gate` | anything |
+
+Only `_test.go` files may import `barktest`, from any package.
 
 - Domain packages (`push`, `access`, `ratelimit`, `watchdog`) import no
   `net/http` and no configuration code. They take plain values.
@@ -104,6 +108,8 @@ Dependencies point toward the domain, never back toward callers.
 
 ### Abstraction
 
+- Test doubles live once, in `barktest`. Do not write another fake
+  bark-server, fake sender or capturing logger in a test file.
 - Use an interface at I/O boundaries and wherever a concept has more than one
   implementation. In v1 that is `push.Sender`: implemented by `upstream` and
   by test fakes, used by `server` and `watchdog`.
