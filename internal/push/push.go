@@ -10,8 +10,13 @@ import (
 
 // Sender delivers one message to a set of device keys.
 type Sender interface {
+	// Send returns nil only if every key accepted the message. An error
+	// wrapping ErrPartial means some keys did and some did not.
 	Send(ctx context.Context, deviceKeys []string, m Message) error
 }
+
+// ErrPartial marks a send that reached some device keys but not all.
+var ErrPartial = errors.New("some device keys rejected the push")
 
 // Message is what bark-gate sends upstream: the sender's content fields plus
 // the policy's forced fields.
