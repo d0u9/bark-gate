@@ -16,18 +16,25 @@ policy. bark-gate checks the token and the policy, then rewrites the request
 into bark-server's batch push endpoint. Senders never see device keys or the
 prefix.
 
+The Bark app registers through bark-gate's [App channel](#bark-app), so
+bark-gate is the only way into bark-server and bark-server never has to be
+reachable from outside.
+
 ## Deployment
 
 ```text
-sender ──https──> reverse proxy (TLS) ──http──> bark-gate ──http──> bark-server ──> APNs
+sender ────┐
+           ├─https─> reverse proxy (TLS) ──http──> bark-gate ──http──> bark-server ──> APNs
+Bark app ──┘
 ```
 
 - bark-gate does not terminate TLS. Bind it to loopback or an internal address
   and put a reverse proxy in front. See [Reverse proxy](#reverse-proxy).
 - It usually runs on the same machine as bark-server and reaches it over
   loopback.
-- It only handles pushes and heartbeats. It does not proxy bark-server's other
-  endpoints (`/register`, `/ping`, `/healthz`).
+- bark-gate is the only way into bark-server: senders use pushes and
+  heartbeats, the Bark app uses the [App channel](#bark-app). Bind bark-server
+  to loopback; it no longer needs a `url_prefix`.
 - Requires bark-server v2.1.9 or later (batch push).
 
 ### Deployment notes
@@ -269,6 +276,20 @@ resend.
 
 Every response carries `Cache-Control: no-store`.
 
+### App channel
+
+```text
+GET /app/<app_key>/ping
+GET /app/<app_key>/register?<query>
+```
+
+Only these two, for the Bark app; see [Bark app](#bark-app). bark-gate
+forwards them to bark-server with the query unchanged and returns bark-server's
+status code and body as they are, because the app reads its device key from the
+body. More than `app.rate` requests return 429; an unreachable bark-server
+returns an empty 502. Everything else under `/app/`, a wrong key, and a config
+without `app` get the same empty 404 as any other denial.
+
 ## Heartbeat watchdog
 
 A path nobody uses can break without anyone noticing. A principal with a
@@ -296,19 +317,65 @@ The cost: a principal that was already silent before the restart is reported
 only after another full `timeout`. Principals added to the config also start
 their grace period at startup; removed ones are no longer checked.
 
+## Bark app
+
+With `app.key` set, the Bark app talks to bark-gate instead of bark-server.
+
+**Server address.** In the app, add the server
+`https://push.example.com/app/<app_key>`, without a trailing slash. The app
+registers there at every launch and shows the device key it received.
+
+**What stops working in the app.** The app's own pushes use bark-server's push
+endpoints, which bark-gate never forwards:
+
+- the test push on the home screen and the example push links;
+- the Shortcuts actions that send a push;
+- the Apple Watch test push.
+
+Send such pushes through bark-gate instead: give the shortcut or client a
+url-token principal (see [Push](#push)).
+
+**Remove servers you do not use**, including the default
+`https://api.day.app`. Every server in the list receives the phone's device
+token at each launch.
+
+### Migrating from a public bark-server
+
+If the app used to register with bark-server directly, switch without changing
+any device key. Pushes keep working throughout, because bark-gate's audiences
+keep the existing device keys and bark-server's database stays as it is.
+
+1. Add `app` to the bark-gate config. Set `upstream.prefix` to bark-server's
+   current `url_prefix`, or remove the prefix from both. Restart bark-gate.
+2. Change the reverse proxy: route `/app/` to bark-gate and remove every route
+   to bark-server.
+3. **Only after step 2**, on each phone:
+   1. add the server `https://push.example.com/app/<app_key>`;
+   2. on that server, use **Reset Key** and enter the phone's existing device
+      key;
+   3. delete the old server.
+
+When a server is deleted, the app first sends the token `deleted` for that
+server's key to the server's address. After step 2 the old address returns
+404, so this does nothing.
+
+> **Warning:** do not delete the old server before step 2. bark-server would
+> receive `deleted` for the device key, and that phone would stop getting
+> pushes until it registers the key again.
+
 ## Reverse proxy
 
 Any reverse proxy works if it meets these requirements. Details, reasons and
 tested Caddy and nginx configs are in
 [docs/reverse-proxy.md](docs/reverse-proxy.md).
 
-- Route only `/push/`, `/heartbeat` and optionally `/healthz` to bark-gate.
-- Never forward `/<prefix>/*` to bark-server as a whole: its `/push`, legacy
-  `/<device_key>/...` and `/mcp` endpoints push without bark-gate. Expose only
-  the registration paths, or nothing.
-- Keep bark-server on loopback or a private network.
+- Route only `/push/`, `/heartbeat`, `/app/` and optionally `/healthz` to
+  bark-gate.
+- Route nothing to bark-server: its `/push`, legacy `/<device_key>/...` and
+  `/mcp` endpoints push without bark-gate. Keep it on loopback.
 - Log the path without the query, in every log the proxy writes, error logs
-  included. Never log `Authorization`.
+  included. Replace the key in `/app/<app_key>/...` with a placeholder. Never
+  log `Authorization`.
 - Allow bodies of at least 16 KiB, set the read timeout above
   `upstream.timeout`, and do not cache or retry push requests.
 
@@ -319,8 +386,12 @@ principal, audience, method, path without query, status, `duration_ms`
 (milliseconds, with two decimals) and the number of dropped fields. Startup, shutdown, failed
 watchdog alerts and errors from Go's HTTP server are logged the same way.
 
-It never logs tokens, `k`, device keys, `upstream.prefix`, `upstream.password`
-or push content. Failed authentication logs an empty principal.
+It never logs tokens, `k`, device keys, `upstream.prefix`, `upstream.password`,
+`app.key`, device tokens, bark-server's responses or push content. Failed
+authentication logs an empty principal. App channel paths are logged as
+`/app/<redacted>/ping` or `/app/<redacted>/register`, and any other path under
+`/app/` as `/app/<redacted>/<redacted>`, because the app's test push puts device
+keys there.
 
 ## Security model
 
@@ -340,12 +411,18 @@ or push content. Failed authentication logs an empty principal.
   bark-server's database holds the device tokens, and the APNs signing key is
   public in bark-server's source, so an attacker can push directly, bypassing
   bark-gate.
-- **A reverse proxy that exposes bark-server.** Forwarding more than the
-  registration paths lets anyone with the prefix push around bark-gate.
-- **Registration.** bark-server's registration endpoint is protected only by
-  the prefix, as before. Registering with an existing device key and a new
-  device token replaces that key's binding, so anyone with the prefix and a
-  device key can take over that phone's pushes. Keep device keys secret from
+- **A reverse proxy that exposes bark-server.** Any route to bark-server lets
+  anyone who finds it push around bark-gate.
+- **Strangers registering.** Anyone with `app.key` can register a device and
+  get a device key. That device still receives nothing from bark-gate, which
+  pushes only to the device keys in its audiences. `app.rate` limits how fast
+  they can fill bark-server's database. If `app.key` leaks, replace it in the
+  config and in the server address on every phone.
+- **Registration takeover.** Registering with an existing device key and a new
+  device token replaces that key's binding. Anyone with `app.key` and one of
+  your device keys can redirect that phone's pushes to their own device, or
+  stop them with the token `deleted`. bark-gate cannot tell this from the
+  phone's own registration at every launch. Keep device keys secret from
   everyone; bark-gate keeps them away from senders.
 - **Accidental url token pushes.** Link previews and browser prefetch open URLs
   on their own. A url-mode GET push link pasted into a chat app can send a push
