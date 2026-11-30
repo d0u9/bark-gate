@@ -18,6 +18,7 @@ import (
 	"github.com/d0u9/bark-gate/internal/access"
 	"github.com/d0u9/bark-gate/internal/push"
 	"github.com/d0u9/bark-gate/internal/ratelimit"
+	"github.com/d0u9/bark-gate/internal/watchdog"
 )
 
 // maxBody is the request body limit (spec §4).
@@ -29,6 +30,7 @@ type Options struct {
 	Limits    push.Limits
 	Sender    push.Sender
 	Rates     map[string]ratelimit.Rate // by principal; absent means no limit
+	Watchdog  *watchdog.Watchdog
 	Logger    *slog.Logger
 	Now       func() time.Time
 }
@@ -36,14 +38,16 @@ type Options struct {
 // Server handles HTTP requests. Create it with New.
 type Server struct {
 	Options
-	pushBuckets map[string]*ratelimit.Bucket
+	// Pushes and heartbeats have separate buckets at the same rate (spec §8).
+	pushBuckets, beatBuckets map[string]*ratelimit.Bucket
 }
 
 // New returns a Server.
 func New(o Options) *Server {
-	s := &Server{Options: o, pushBuckets: map[string]*ratelimit.Bucket{}}
+	s := &Server{Options: o, pushBuckets: map[string]*ratelimit.Bucket{}, beatBuckets: map[string]*ratelimit.Bucket{}}
 	for name, r := range o.Rates {
 		s.pushBuckets[name] = ratelimit.NewBucket(r)
+		s.beatBuckets[name] = ratelimit.NewBucket(r)
 	}
 	return s
 }
@@ -81,6 +85,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch path := r.URL.Path; {
 	case path == "/healthz":
 		rep = reply{status: http.StatusOK, body: "ok", contentType: "text/plain; charset=utf-8"}
+	case path == "/heartbeat":
+		rep = s.heartbeat(r)
 	case strings.HasPrefix(path, "/push/"):
 		rep = s.push(r, strings.TrimPrefix(path, "/push/"))
 	default:
@@ -101,32 +107,54 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"duration", s.Now().Sub(start), "dropped", rep.dropped)
 }
 
-// credential extracts the token. Exactly one of the Authorization header
-// and the query parameter k must be present.
-func credential(r *http.Request, query url.Values) (access.Credential, bool) {
-	header, hasHeader := r.Header["Authorization"]
-	k, hasK := query["k"]
-	switch {
-	case hasHeader && !hasK && len(header) == 1:
-		token, ok := strings.CutPrefix(header[0], "Bearer ")
-		return access.Credential{Token: token, Via: access.ViaHeader}, ok
-	case hasK && !hasHeader && len(k) == 1:
-		return access.Credential{Token: k[0], Via: access.ViaURL}, true
-	}
-	return access.Credential{}, false
-}
-
 // methodAllowed applies the per-via method rules (spec §4).
 func methodAllowed(method string, via access.Via) bool {
 	return method == http.MethodPost || method == http.MethodGet && via == access.ViaURL
 }
 
-func (s *Server) push(r *http.Request, audience string) reply {
+// credential extracts the token. Exactly one of the Authorization header
+// and the query parameter k must be present, once.
+func credential(r *http.Request) (access.Credential, url.Values, bool) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
+		return access.Credential{}, nil, false
+	}
+	header, hasHeader := r.Header["Authorization"]
+	k, hasK := query["k"]
+	switch {
+	case hasHeader && !hasK && len(header) == 1:
+		token, ok := strings.CutPrefix(header[0], "Bearer ")
+		return access.Credential{Token: token, Via: access.ViaHeader}, query, ok
+	case hasK && !hasHeader && len(k) == 1:
+		return access.Credential{Token: k[0], Via: access.ViaURL}, query, true
+	}
+	return access.Credential{}, nil, false
+}
+
+func (s *Server) heartbeat(r *http.Request) reply {
+	cred, _, found := credential(r)
+	if !found {
 		return denied
 	}
-	cred, found := credential(r, query)
+	grant, allowed := s.Directory.Heartbeat(cred)
+	if !allowed {
+		return denied
+	}
+	rep := reply{principal: grant.Principal}
+	switch {
+	case !methodAllowed(r.Method, cred.Via):
+		rep.status = http.StatusMethodNotAllowed
+	case !s.beatBuckets[grant.Principal].Allow(s.Now()):
+		rep.status = http.StatusTooManyRequests
+	default:
+		s.Watchdog.Beat(grant.Principal, s.Now())
+		rep.status = http.StatusNoContent
+	}
+	return rep
+}
+
+func (s *Server) push(r *http.Request, audience string) reply {
+	cred, query, found := credential(r)
 	if !found {
 		return denied
 	}

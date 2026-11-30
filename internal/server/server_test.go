@@ -17,6 +17,7 @@ import (
 	"github.com/d0u9/bark-gate/internal/access"
 	"github.com/d0u9/bark-gate/internal/push"
 	"github.com/d0u9/bark-gate/internal/ratelimit"
+	"github.com/d0u9/bark-gate/internal/watchdog"
 )
 
 const (
@@ -80,7 +81,7 @@ func newEnv(t *testing.T) env {
 	}, []access.Principal{
 		{Name: "host-a-monitor", Token: hdrToken, Via: access.ViaHeader, Audiences: []string{"alice"},
 			Set: push.Set{"level": "timeSensitive", "group": "monitor"}},
-		{Name: "bob-shortcut", Token: urlToken, Via: access.ViaURL, Audiences: []string{"bob"}},
+		{Name: "bob-shortcut", Token: urlToken, Via: access.ViaURL, Audiences: []string{"bob"}, Heartbeat: true},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +89,10 @@ func newEnv(t *testing.T) env {
 	logger, capture := newLog(t)
 	sender := &fakeSender{}
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	srv := New(Options{Directory: dir, Limits: push.DefaultLimits, Sender: sender, Logger: logger,
+	// bob-shortcut's grace period has already run out at now.
+	wd := watchdog.New([]watchdog.Target{{Principal: "bob-shortcut", Timeout: 10 * time.Minute,
+		Keys: []string{"EXAMPLEDEVICEKEY3"}}}, sender, now.Add(-20*time.Minute))
+	srv := New(Options{Directory: dir, Limits: push.DefaultLimits, Sender: sender, Logger: logger, Watchdog: wd,
 		Rates: map[string]ratelimit.Rate{"bob-shortcut": {N: 2, Per: time.Minute}},
 		Now:   func() time.Time { return now }})
 	return env{srv, sender, capture}
@@ -285,5 +289,49 @@ func TestHTTPServerTimeouts(t *testing.T) {
 	s := HTTPServer("127.0.0.1:0", http.NotFoundHandler(), 10*time.Second)
 	if s.ReadHeaderTimeout <= 0 || s.ReadTimeout <= 0 || s.IdleTimeout <= 0 || s.WriteTimeout <= 10*time.Second {
 		t.Errorf("timeouts: %+v", s)
+	}
+}
+
+func TestHeartbeat(t *testing.T) {
+	e := newEnv(t)
+	for _, q := range []req{
+		{method: "GET", target: "/heartbeat?k=" + urlToken},
+		{method: "POST", target: "/heartbeat?k=" + urlToken},
+	} {
+		if w := e.do(t, q); w.Code != 204 || w.Body.Len() != 0 {
+			t.Errorf("%s: got %d %q", q.method, w.Code, w.Body)
+		}
+	}
+	if w := e.do(t, req{method: "PUT", target: "/heartbeat?k=" + urlToken}); w.Code != 405 {
+		t.Errorf("PUT: got %d", w.Code)
+	}
+	// The beat reached the watchdog: no lost alert although the grace period is over.
+	if err := e.srv.Watchdog.Check(context.Background(), e.srv.Now()); err != nil || e.sender.keys != nil {
+		t.Errorf("alert sent after heartbeat: %v %v", err, e.sender.keys)
+	}
+	if l := logLines(t, e.log)[0]; l["principal"] != "bob-shortcut" || l["path"] != "/heartbeat" || l["status"] != 204.0 {
+		t.Errorf("log line %v", l)
+	}
+}
+
+func TestHeartbeatNotSeenWithoutBeat(t *testing.T) {
+	e := newEnv(t)
+	if err := e.srv.Watchdog.Check(context.Background(), e.srv.Now()); err != nil || e.sender.keys == nil {
+		t.Errorf("no lost alert: %v", err)
+	}
+}
+
+func TestHeartbeatAndPushRatesAreSeparate(t *testing.T) {
+	e := newEnv(t)
+	for range 2 {
+		e.do(t, req{method: "GET", target: "/push/bob?k=" + urlToken + "&body=b"})
+	}
+	if w := e.do(t, req{method: "GET", target: "/push/bob?k=" + urlToken + "&body=b"}); w.Code != 429 {
+		t.Fatalf("push quota not used up: %d", w.Code)
+	}
+	for i, want := range []int{204, 204, 429} {
+		if w := e.do(t, req{method: "GET", target: "/heartbeat?k=" + urlToken}); w.Code != want {
+			t.Errorf("heartbeat %d: got %d, want %d", i, w.Code, want)
+		}
 	}
 }

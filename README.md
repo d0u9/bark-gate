@@ -271,9 +271,12 @@ A path nobody uses can break without anyone noticing. A principal with a
   repeats, no escalation:
   - `host-a-monitor: heartbeat lost, last seen 2026-01-02T03:04:05Z`
   - `host-a-monitor: heartbeat restored, last seen 2026-01-02T04:10:00Z`
-- If the alert push fails, the state change is not recorded and the alert is
-  retried on the next check. Alerts can be delayed by an upstream outage, but
-  not lost.
+- If the alert push fails, the alert is queued and retried on every check
+  until it is sent, in order. Alerts can be delayed by an upstream outage, but
+  not lost, even if the principal recovers before bark-server does.
+- If bark-server delivers an alert to some devices but rejects others, the
+  alert counts as sent and is not repeated; the rejection is logged. Fix the
+  stale device key in the config.
 - Alerts to several audiences go out as one push with deduplicated device keys.
 - Heartbeats and pushes have separate rate limit buckets, both at the
   principal's `rate`.

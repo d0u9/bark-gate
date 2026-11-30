@@ -1,0 +1,126 @@
+package watchdog
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/d0u9/bark-gate/internal/push"
+)
+
+type sent struct {
+	keys []string
+	msg  push.Message
+}
+
+type fakeSender struct {
+	sent []sent
+	err  error
+}
+
+func (f *fakeSender) Send(_ context.Context, keys []string, m push.Message) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.sent = append(f.sent, sent{keys, m})
+	return nil
+}
+
+var t0 = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+func setup() (*Watchdog, *fakeSender) {
+	f := &fakeSender{}
+	return New([]Target{{Principal: "host-a-monitor", Timeout: 10 * time.Minute,
+		Keys: []string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2"}, Set: push.Set{"group": "monitor"}}}, f, t0), f
+}
+
+func check(t *testing.T, w *Watchdog, at time.Duration) {
+	t.Helper()
+	if err := w.Check(context.Background(), t0.Add(at)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGracePeriod(t *testing.T) {
+	w, f := setup()
+	check(t, w, 10*time.Minute)
+	if len(f.sent) != 0 {
+		t.Errorf("alert within grace period: %v", f.sent)
+	}
+	check(t, w, 10*time.Minute+time.Second)
+	if len(f.sent) != 1 || f.sent[0].msg.Body != "host-a-monitor: heartbeat lost, last seen 2026-01-02T03:04:05Z" {
+		t.Errorf("after grace period: %v", f.sent)
+	}
+}
+
+func TestLostOnceThenRestoredOnce(t *testing.T) {
+	w, f := setup()
+	w.Beat("host-a-monitor", t0.Add(time.Minute))
+	for _, at := range []time.Duration{5, 12, 20, 60} {
+		check(t, w, at*time.Minute)
+	}
+	want := []sent{{[]string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2"},
+		push.Message{Body: "host-a-monitor: heartbeat lost, last seen 2026-01-02T03:05:05Z", Set: push.Set{"group": "monitor"}}}}
+	if !reflect.DeepEqual(f.sent, want) {
+		t.Fatalf("lost: got %v", f.sent)
+	}
+
+	w.Beat("host-a-monitor", t0.Add(61*time.Minute))
+	w.Beat("host-a-monitor", t0.Add(30*time.Minute)) // out of order: ignored
+	w.Beat("nobody", t0.Add(61*time.Minute))         // unknown: ignored
+	for _, at := range []time.Duration{62, 63} {
+		check(t, w, at*time.Minute)
+	}
+	if len(f.sent) != 2 || f.sent[1].msg.Body != "host-a-monitor: heartbeat restored, last seen 2026-01-02T04:05:05Z" {
+		t.Errorf("restored: got %v", f.sent)
+	}
+}
+
+func TestFailedAlertIsRetried(t *testing.T) {
+	w, f := setup()
+	f.err = errors.New("upstream: timeout")
+	if err := w.Check(context.Background(), t0.Add(11*time.Minute)); err == nil {
+		t.Fatal("failed alert not reported")
+	}
+	f.err = nil
+	check(t, w, 12*time.Minute)
+	check(t, w, 13*time.Minute)
+	if len(f.sent) != 1 || f.sent[0].msg.Body != "host-a-monitor: heartbeat lost, last seen 2026-01-02T03:04:05Z" {
+		t.Errorf("retry: got %v", f.sent)
+	}
+}
+
+func TestInterval(t *testing.T) {
+	for want, timeouts := range map[time.Duration][]time.Duration{
+		time.Minute:      {45 * time.Minute, 4 * time.Minute},
+		30 * time.Second: {45 * time.Minute, 2 * time.Minute},
+	} {
+		var targets []Target
+		for _, d := range timeouts {
+			targets = append(targets, Target{Timeout: d})
+		}
+		if got := Interval(targets); got != want {
+			t.Errorf("%v: got %v, want %v", timeouts, got, want)
+		}
+	}
+	if Interval(nil) != time.Minute {
+		t.Error("no targets")
+	}
+}
+
+func TestConcurrentBeatAndCheck(t *testing.T) {
+	w, _ := setup()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 1000 {
+			w.Beat("host-a-monitor", t0.Add(time.Duration(i)*time.Second))
+		}
+	}()
+	for i := range 100 {
+		w.Check(context.Background(), t0.Add(time.Duration(i)*time.Minute))
+	}
+	<-done
+}

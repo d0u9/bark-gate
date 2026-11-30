@@ -205,9 +205,14 @@ anyone noticing.
   - One push when the state changes from healthy to lost.
   - One push when the state changes from lost to restored.
   - No repeated reminders. v1 has no escalation levels.
-- **No lost alerts on push failure**: a state change is committed only after its
-  push succeeds. If the push fails, the old state is kept and the push is resent
-  on the next check. During an upstream outage alerts are delayed, never lost.
+- **No lost alerts on push failure**: each state change queues its alert, and
+  the alert stays queued until its push succeeds; queued alerts are sent in
+  order on later checks. During an upstream outage alerts are delayed, never
+  lost, even if the state changes back before bark-server recovers.
+- **No repeats on partial delivery**: if bark-server delivered the alert to
+  some device keys but rejected others (§6), the alert counts as sent and is
+  not repeated; the failure is logged. Retrying would alert the working devices
+  again on every check.
 - **Text**: in English; must include the principal name and the time of the last
   heartbeat, in UTC RFC 3339, for example
   `host-a-monitor: heartbeat lost, last seen 2026-01-02T03:04:05Z`. On recovery:
@@ -274,8 +279,9 @@ Authorization: Basic <base64(upstream.user:upstream.password)>   # only if confi
   - `data` is an array with exactly one entry per device key sent;
   - every entry has `code` 200.
 - **Partial failure**: any entry with `code` other than 200, for example a
-  device key that is unknown or whose token APNs rejected. v1 treats this as a
-  full failure and returns 502.
+  device key that is unknown or whose token APNs rejected. bark-server has
+  already delivered to the other keys. For a push request, v1 treats this as a
+  full failure and returns 502; for watchdog alerts, see §5.
 - The response echoes device keys and APNs error text. Never log or return any
   part of it.
 - **Request content**: only `title`, `body`, `subtitle`, the fields in `set`, and
