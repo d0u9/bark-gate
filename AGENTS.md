@@ -47,8 +47,8 @@ only where required, such as string literals in tests for non-English input
 
 ## Spec and scope
 
-- [docs/spec.md](docs/spec.md) is the v1 specification. Behavior follows it;
-  §4–§8 are normative, §9 and §12 are acceptance criteria.
+- [docs/spec.md](docs/spec.md) is the specification. Behavior follows it;
+  §4–§8 and §16 are normative, §9 and §12 are acceptance criteria.
 - Do not add anything listed in spec §10 (out of scope), and do not add
   features the spec does not ask for. Spec §15 lists open questions; do not
   implement them until the maintainer decides.
@@ -69,12 +69,12 @@ lives in one place; a rule is defined once and every caller reuses it.
 | --- | --- |
 | `cmd/bark-gate` | Wiring only: flags, `-check`, `-version`, the watchdog loop, signals, assembling dependencies |
 | `internal/config` | Strict YAML parsing and spec §7 validation; builds the domain packages' values directly |
-| `internal/access` | Principals, token lookup, `via`, ACL, audience key resolution and deduplication; returns one opaque denial (§4) |
+| `internal/access` | Principals, token and App channel key lookup, `via`, ACL, audience key resolution and deduplication; returns one opaque denial (§4, §16) |
 | `internal/push` | `Message`, the `Sender` interface, field allowlist, length limits, `set` merge, `level` rules (§4) |
 | `internal/ratelimit` | Token buckets and `rate` parsing (§8) |
 | `internal/watchdog` | Heartbeat state machine; sends alerts through `push.Sender` (§5) |
-| `internal/upstream` | bark-server client implementing `push.Sender`; §6 success rules |
-| `internal/server` | HTTP: routing, 405/413/415, request decoding, the 404 response, access log (§4, §9) |
+| `internal/upstream` | bark-server client: implements `push.Sender` with the §6 success rules, and forwards App channel requests (§16) |
+| `internal/server` | HTTP: routing, 405/413/415, request decoding, the App channel allowlist, the 404 response, access log (§4, §9, §16) |
 | `internal/barktest` | Test doubles only: the fake bark-server, a recording `push.Sender`, and the capturing logger |
 
 New code goes into the package that owns its concern. If no package owns it,
@@ -112,7 +112,9 @@ Only `_test.go` files may import `barktest`, from any package.
   bark-server, fake sender or capturing logger in a test file.
 - Use an interface at I/O boundaries and wherever a concept has more than one
   implementation. In v1 that is `push.Sender`: implemented by `upstream` and
-  by test fakes, used by `server` and `watchdog`.
+  by test fakes, used by `server` and `watchdog`. App channel forwarding is
+  an interface defined in `server`, its only consumer, and implemented by
+  `upstream`; `server` still does not import `upstream`.
 - An interface with one consumer is defined in that consumer. An interface
   with several consumers is defined once, in the domain package that owns the
   concept (`push.Sender` lives in `push`). Never declare the same interface
@@ -134,10 +136,11 @@ Only `_test.go` files may import `barktest`, from any package.
   | Logic | Used by | Lives in |
   | --- | --- | --- |
   | Credential extraction (Bearer header or `k`; both or neither is a denial) | push, heartbeat | `server` |
+  | Constant-time secret lookup | tokens, `app.key` | `access` |
   | Principal lookup, `via` check, ACL | push, heartbeat | `access` |
   | Method rules per `via` | push, heartbeat | `server` |
   | The 404 response | every denial | `server` |
-  | Building and sending the upstream request | push, watchdog | `upstream` |
+  | Building and sending the upstream request, and the upstream URL with or without `prefix` | push, watchdog, App channel | `upstream` |
   | `set` merge and `level` rules | push, watchdog | `push` |
   | Audience key merge and deduplication | push, watchdog | `access` |
 
@@ -158,31 +161,37 @@ disagree, follow the spec and report the difference.
 **Never delete, skip or loosen a test that guards an invariant to make a change
 pass. If a change seems to require it, stop and ask the maintainer.**
 
-1. **Authenticate first** (§4). Credential, principal, `via` and ACL checks all
-   complete before 405, 413, 415, 429 or any body read.
+1. **Authenticate first** (§4, §16). Credential, principal, `via` and ACL
+   checks all complete before 405, 413, 415, 429 or any body read. On the App
+   channel, the key check completes before the allowlist and 429.
    - Guard: an unauthenticated GET to a header-only endpoint returns 404, not
      405; an unauthenticated request for an unknown audience and for a known
-     one return the same 404.
+     one return the same 404; on the App channel, a wrong key returns the same
+     404 for an allowlisted and a non-allowlisted path.
    - Pitfall: `ServeMux` method patterns (`"POST /push/{audience}"`) answer 405
      before the handler runs. Register path-only patterns and check the method
      after authentication.
-2. **One denial** (§4). Every authentication and ACL failure goes through one
-   code path and produces the same status, headers and empty body. `access`
+2. **One denial** (§4, §16). Every authentication and ACL failure, and every
+   App channel request outside the allowlist or with a wrong key or with the
+   channel disabled, goes through one code path and produces the same status,
+   headers and empty body. `access`
    returns a denial with no reason, so callers cannot leak one.
    - Guard: a table test over every denial cause compares the full response,
      headers included.
    - Pitfalls: `http.Error` sets `Content-Type` and `X-Content-Type-Options`,
      and `ServeMux`'s default 404 has the body `404 page not found`. Neither
      may be used for a denial.
-3. **Constant-time lookup** (§4). Compare the presented token with every
-   principal's token using `crypto/subtle` and decide only after all
-   comparisons, or look up the token's sha256 digest. Never use a raw token as
+3. **Constant-time lookup** (§4, §16). Compare the presented token (or
+   App channel key) with every stored one using `crypto/subtle` and decide
+   only after all comparisons, or look up its sha256 digest. Never use a raw token as
    a map key, and never return early on a match.
    - Guard: timing cannot be unit-tested reliably; `access` has a single exit
      for denials, and reviews check for early returns.
 4. **No secrets in output** (§7, §9). Logs, error messages and `-check` output
-   never contain a token, the query `k`, a device key, `upstream.prefix`, `upstream.password` or push
-   content. Log the request path without its query.
+   never contain a token, the query `k`, a device key, `upstream.prefix`,
+   `upstream.password`, `app.key`, a device token or push content. Log the
+   request path without its query, and App channel paths as
+   `/app/<redacted>/<path>`.
    - Guard: every test logs through one capturing logger that fails the test if
      any fixture secret appears, including on upstream timeout and connection
      errors.
@@ -190,10 +199,15 @@ pass. If a change seems to require it, stop and ask the maintainer.**
      contains `upstream.prefix`; never log or return them unsanitized.
      yaml.v3 type errors can quote the offending value; config errors are
      rebuilt as "item and key", never passed through.
-5. **Opaque upstream** (§4, §6). The client gets `{"ok":true}` or an empty 502.
-   No upstream body, status text or error reaches the client or the log.
+5. **Opaque upstream** (§4, §6, §16). For pushes and heartbeats the client
+   gets `{"ok":true}`, 204 or an empty 502; no upstream body, status text or
+   error reaches the client. The App channel is the only exception: for
+   `GET /ping` and `GET /register` it returns bark-server's status code,
+   `Content-Type` and body unchanged, because the app needs the device key.
+   No upstream body or error ever reaches the log, App channel included.
    - Guard: the fake bark-server returns a marker string; tests assert it
-     appears in no response and no log line.
+     appears in no push or heartbeat response and in no log line, and that
+     App channel responses carry it unchanged.
 6. **Exact upstream request** (§6). The upstream body holds only `device_keys`,
    `title`, `body`, `subtitle` and the policy's `set` fields.
    - Guard: the fake bark-server asserts the exact key set and values.
