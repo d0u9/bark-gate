@@ -40,8 +40,11 @@ type Bucket struct {
 	last   time.Time
 }
 
-// NewBucket returns a full bucket.
+// NewBucket returns a full bucket, or nil (no limit) for a zero Rate.
 func NewBucket(r Rate) *Bucket {
+	if r.N <= 0 || r.Per <= 0 {
+		return nil
+	}
 	return &Bucket{rate: r, tokens: float64(r.N)}
 }
 

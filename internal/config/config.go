@@ -5,6 +5,7 @@
 package config
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -49,10 +50,12 @@ type file struct {
 	Limits     push.Limits
 	Audiences  map[string][]string
 	Principals map[string]principal
-	App        *struct {
-		Key  string
-		Rate string
-	}
+	App        *appSection
+}
+
+type appSection struct {
+	Key  string
+	Rate string
 }
 
 // defaultAppRate applies when app.rate is not set (spec §7).
@@ -72,7 +75,9 @@ type principal struct {
 }
 
 var (
-	namePattern  = regexp.MustCompile(`^[a-z0-9-]+$`)
+	namePattern = regexp.MustCompile(`^[a-z0-9-]+$`)
+	keyPattern  = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`) // URL path safe, no escaping
+
 	unknownField = regexp.MustCompile(`^line (\d+): field (\S+) not found`)
 	lineNumber   = regexp.MustCompile(`line (\d+)`)
 )
@@ -81,11 +86,22 @@ const minTokenLen = 22
 
 // Load reads and validates a configuration. The error lists every problem.
 func Load(r io.Reader) (*Config, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, errors.New("reading config failed")
+	}
 	f := file{Limits: push.DefaultLimits}
-	dec := yaml.NewDecoder(r)
+	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&f); err != nil {
 		return nil, yamlError(err)
+	}
+	// A bare "app:" decodes to nil, like no app at all; it must not disable
+	// the channel silently.
+	var top map[string]any
+	yaml.Unmarshal(data, &top)
+	if _, present := top["app"]; present && f.App == nil {
+		f.App = &appSection{}
 	}
 
 	var errs []error
@@ -175,8 +191,8 @@ func Load(r io.Reader) (*Config, error) {
 	appKey := ""
 	if f.App != nil {
 		appKey = f.App.Key
-		if len(appKey) < minTokenLen {
-			fail("app.key", "required, at least %d characters", minTokenLen)
+		if len(appKey) < minTokenLen || !keyPattern.MatchString(appKey) {
+			fail("app.key", "required, at least %d characters from A-Z a-z 0-9 - . _ ~", minTokenLen)
 		}
 		var err error
 		if c.AppRate, err = ratelimit.ParseRate(cmp.Or(f.App.Rate, defaultAppRate)); err != nil {
@@ -189,7 +205,7 @@ func Load(r io.Reader) (*Config, error) {
 
 	d, err := access.New(f.Audiences, principals, appKey)
 	if err != nil {
-		return nil, fmt.Errorf("principals: %w", err)
+		return nil, err // names principals or the app key, never a secret
 	}
 	c.Directory = d
 	for i := range c.Heartbeats {

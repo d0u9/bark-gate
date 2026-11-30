@@ -206,13 +206,16 @@ func (l *Log) Lines(t testing.TB) []map[string]any {
 }
 
 // Forwarder stands in for the App channel upstream (server.Forwarder). It
-// records each forwarded path and query and answers 200 with a JSON body
-// carrying Marker, as bark-server's ping does. After SetErr with a non-nil
-// error it fails with it.
+// records each forwarded path and query. By default it answers 200 with a
+// JSON body carrying Marker, as bark-server's ping does; SetResponse changes
+// the answer, and after SetErr with a non-nil error it fails with it.
 type Forwarder struct {
-	mu    sync.Mutex
-	err   error
-	calls []string
+	mu          sync.Mutex
+	err         error
+	calls       []string
+	status      int
+	contentType string
+	body        []byte
 }
 
 func (f *Forwarder) Forward(_ context.Context, path, rawQuery string) (int, string, []byte, error) {
@@ -222,7 +225,17 @@ func (f *Forwarder) Forward(_ context.Context, path, rawQuery string) (int, stri
 	if f.err != nil {
 		return 0, "", nil, f.err
 	}
-	return http.StatusOK, "application/json", []byte(`{"code":200,"message":"` + Marker + `"}`), nil
+	if f.status == 0 {
+		return http.StatusOK, "application/json", []byte(`{"code":200,"message":"` + Marker + `"}`), nil
+	}
+	return f.status, f.contentType, f.body, nil
+}
+
+// SetResponse sets what later forwards return.
+func (f *Forwarder) SetResponse(status int, contentType string, body []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status, f.contentType, f.body = status, contentType, body
 }
 
 // SetErr sets the error later forwards fail with; nil makes them succeed.

@@ -184,7 +184,8 @@ and key without printing secret values:
 - audience and principal names match `[a-z0-9-]`;
 - audiences are not empty; every referenced audience exists;
 - tokens are present, unique and at least 22 characters;
-- `app.key`, if set, is at least 22 characters and differs from every token;
+- `app.key`, if `app` is present, is at least 22 characters from
+  `A-Z a-z 0-9 - . _ ~` and differs from every token;
 - `via` is `header` or `url`;
 - `set` keys are allowed and `level` values are valid;
 - `heartbeat.timeout` is at least 1 minute;
@@ -389,7 +390,9 @@ watchdog alerts and errors from Go's HTTP server are logged the same way.
 
 It never logs tokens, `k`, device keys, `upstream.prefix`, `upstream.password`,
 `app.key`, device tokens, bark-server's responses or push content. Failed
-authentication logs an empty principal. App channel paths are logged as
+authentication logs an empty principal. Paths outside bark-gate's routes are
+logged as `<other>`, since old links to bark-server's `/<device_key>/...`
+routes carry device keys. App channel paths are logged as
 `/app/<redacted>/ping` or `/app/<redacted>/register`, and any other path under
 `/app/` as `/app/<redacted>/<redacted>`, because the app's test push puts device
 keys there.

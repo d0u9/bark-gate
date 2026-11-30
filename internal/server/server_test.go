@@ -151,6 +151,8 @@ func TestDenialsAreIdentical(t *testing.T) {
 		"app POST register":       {method: "POST", target: "/app/" + appKey + "/register?devicetoken=SECRET"},
 		"app HEAD ping":           {method: "HEAD", target: "/app/" + appKey + "/ping"},
 		"app key in query":        {method: "GET", target: "/app/ping?k=" + appKey},
+		"app upper case":          {method: "GET", target: "/APP/" + appKey + "/ping"},
+		"device key route":        {method: "GET", target: "/EXAMPLEDEVICEKEY1/title/body"},
 	}
 	for name, q := range cases {
 		w := e.do(t, q)
@@ -400,18 +402,44 @@ func TestAppDisabled(t *testing.T) {
 	}
 }
 
-func TestLogPath(t *testing.T) {
-	for in, want := range map[string]string{
-		"/push/alice":                  "/push/alice",
-		"/app/" + appKey + "/register": "/app/<redacted>/register",
-		"/app/" + appKey:               "/app/<redacted>/<redacted>",
-		"/app/":                        "/app/<redacted>/<redacted>",
-		"/app/x/ping":                  "/app/<redacted>/ping",
-		"/app/x/ping/extra":            "/app/<redacted>/<redacted>",
-		"/app/x/EXAMPLEDEVICEKEY1/t/b": "/app/<redacted>/<redacted>",
-	} {
-		if got := logPath(in); got != want {
-			t.Errorf("%q: got %q, want %q", in, got, want)
+// Paths are logged only for known routes; App channel keys and device keys
+// in paths never reach the log.
+func TestLoggedPath(t *testing.T) {
+	cases := []struct{ target, want string }{
+		{"/push/alice", "/push/alice"},
+		{"/heartbeat", "/heartbeat"},
+		{"/healthz", "/healthz"},
+		{"/app/" + appKey + "/ping", "/app/<redacted>/ping"},
+		{"/app/" + appKey + "/register?devicetoken=SECRET", "/app/<redacted>/register"},
+		{"/app/" + appKey + "/EXAMPLEDEVICEKEY1/title", "/app/<redacted>/<redacted>"},
+		{"/app/" + appKey, "/app/<redacted>/<redacted>"},
+		{"/app/", "/app/<redacted>/<redacted>"},
+		{"/APP/" + appKey + "/ping", "<other>"},
+		{"/EXAMPLEDEVICEKEY1/title/body", "<other>"},
+		{"/heartbeat/x", "<other>"},
+		{"/", "<other>"},
+	}
+	e := newEnv(t)
+	for _, c := range cases {
+		e.do(t, req{method: "GET", target: c.target})
+	}
+	for i, l := range e.log.Lines(t) {
+		if l["path"] != cases[i].want {
+			t.Errorf("%s: logged %v, want %s", cases[i].target, l["path"], cases[i].want)
 		}
+	}
+}
+
+// bark-server's response without a Content-Type passes through without one;
+// net/http must not guess.
+func TestAppNoContentType(t *testing.T) {
+	e := newEnv(t)
+	e.forwarder.SetResponse(http.StatusBadRequest, "", []byte(`{"code":400}`))
+	w := e.do(t, req{method: "GET", target: "/app/" + appKey + "/register"})
+	if w.Code != 400 || w.Body.String() != `{"code":400}` {
+		t.Errorf("got %d %q", w.Code, w.Body)
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "" {
+		t.Errorf("Content-Type set to %q", ct)
 	}
 }

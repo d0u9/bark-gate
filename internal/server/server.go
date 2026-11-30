@@ -95,7 +95,10 @@ var denied = reply{status: http.StatusNotFound}
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := s.Now()
 	var rep reply
-	switch path := r.URL.Path; {
+	// The path is logged only for known routes (spec §9). Other paths can hold
+	// secrets: old links call bark-server's /<device_key>/... routes.
+	path, logged := r.URL.Path, r.URL.Path
+	switch {
 	case path == "/healthz":
 		rep = reply{status: http.StatusOK, body: "ok", contentType: "text/plain; charset=utf-8"}
 	case path == "/heartbeat":
@@ -103,22 +106,30 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/push/"):
 		rep = s.push(r, strings.TrimPrefix(path, "/push/"))
 	case strings.HasPrefix(path, "/app/"):
-		rep = s.app(r, strings.TrimPrefix(path, "/app/"))
+		key, appPath, _ := strings.Cut(strings.TrimPrefix(path, "/app/"), "/")
+		rep = s.app(r, key, appPath)
+		// The key is in the path; other App channel paths can hold device keys.
+		if !appAllowed(appPath) {
+			appPath = "<redacted>"
+		}
+		logged = "/app/<redacted>/" + appPath
 	default:
-		rep = denied
+		rep, logged = denied, "<other>"
 	}
 
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	if rep.contentType != "" {
 		h.Set("Content-Type", rep.contentType)
+	} else {
+		h["Content-Type"] = nil // no sniffing: App channel bodies pass unchanged
 	}
 	w.WriteHeader(rep.status)
 	io.WriteString(w, rep.body)
 
 	// Path only: the query can hold the token and push content.
 	s.Logger.Info("request", "principal", rep.principal, "audience", rep.audience,
-		"method", r.Method, "path", logPath(r.URL.Path), "status", rep.status,
+		"method", r.Method, "path", logged, "status", rep.status,
 		"duration_ms", milliseconds(s.Now().Sub(start)), "dropped", rep.dropped)
 }
 
@@ -238,31 +249,15 @@ func milliseconds(d time.Duration) float64 {
 	return math.Round(float64(d)/float64(time.Millisecond)*100) / 100
 }
 
-// logPath hides the key in App channel paths (spec §9): the path itself
-// carries it, right or wrong. The rest is kept only if allowlisted; other
-// paths can hold device keys, as the app's own test push does.
-func logPath(path string) string {
-	rest, ok := strings.CutPrefix(path, "/app/")
-	if !ok {
-		return path
-	}
-	_, after, _ := strings.Cut(rest, "/")
-	if !appAllowed(after) {
-		after = "<redacted>"
-	}
-	return "/app/<redacted>/" + after
-}
-
 // appAllowed reports whether path is on the App channel allowlist (spec §16).
 func appAllowed(path string) bool {
 	return path == "ping" || path == "register"
 }
 
-// app handles /app/<app_key>/<path> (spec §16): the key, then the allowlist,
+// app handles /app/<key>/<path> (spec §16): the key, then the allowlist,
 // then the global rate, then forwarding with bark-server's response passed
 // through unchanged.
-func (s *Server) app(r *http.Request, rest string) reply {
-	key, path, _ := strings.Cut(rest, "/")
+func (s *Server) app(r *http.Request, key, path string) reply {
 	if !s.Directory.App(key) {
 		return denied
 	}

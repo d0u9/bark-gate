@@ -82,7 +82,7 @@ func (c *Client) Send(ctx context.Context, deviceKeys []string, m push.Message) 
 		payload[k] = v
 	}
 	body, _ := json.Marshal(payload) // strings only; cannot fail
-	resp, err := c.do(ctx, http.MethodPost, "/push", bytes.NewReader(body))
+	resp, err := c.do(ctx, http.MethodPost, "/push", body)
 	if err != nil {
 		return err
 	}
@@ -121,13 +121,18 @@ func (c *Client) Send(ctx context.Context, deviceKeys []string, m push.Message) 
 }
 
 // do sends one request to bark-server at path, which is appended to the
-// upstream URL and prefix. Errors are rebuilt so they never contain the URL.
-func (c *Client) do(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
+// upstream URL and prefix, with jsonBody as a JSON body unless it is nil.
+// Errors are rebuilt so they never contain the URL.
+func (c *Client) do(ctx context.Context, method, path string, jsonBody []byte) (*http.Response, error) {
+	var body io.Reader
+	if jsonBody != nil {
+		body = bytes.NewReader(jsonBody)
+	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
 		return nil, errors.New("upstream: invalid request")
 	}
-	if body != nil {
+	if jsonBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if c.user != "" {
@@ -143,9 +148,10 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader) (*
 	return resp, nil
 }
 
-// Forward sends GET /<path>?<rawQuery> to bark-server for the App channel
-// and returns bark-server's status, Content-Type and body unchanged (spec §16). The caller decides which
-// paths may be forwarded. A body over 1 MiB is an error.
+// Forward sends GET /<path>?<rawQuery> to bark-server for the App channel and
+// returns bark-server's status, Content-Type and body unchanged (spec §16).
+// The caller decides which paths may be forwarded. A body over 1 MiB is an
+// error.
 func (c *Client) Forward(ctx context.Context, path, rawQuery string) (status int, contentType string, body []byte, err error) {
 	target := "/" + path
 	if rawQuery != "" {

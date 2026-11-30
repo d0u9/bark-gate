@@ -48,4 +48,8 @@ func TestNilBucketUnlimited(t *testing.T) {
 	if !b.Allow(time.Time{}) {
 		t.Fatal("nil bucket denied")
 	}
+	// A zero Rate means no limit, not a bucket that divides by zero.
+	if NewBucket(Rate{}) != nil || NewBucket(Rate{N: 1}) != nil {
+		t.Fatal("zero Rate gave a bucket")
+	}
 }

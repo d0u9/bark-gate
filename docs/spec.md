@@ -362,8 +362,10 @@ item and the key, but never prints a secret value.
 - `upstream.user` and `upstream.password` are both set or both absent, and
   neither is empty when set. The password is a secret.
 - `upstream.prefix` may be empty; when set it contains no slashes.
-- `app.key`, when `app` is present: at least 22 characters, generated randomly
-  with at least 128 random bits, and different from every principal's token.
+- `app.key`, when `app` is present (a bare `app:` counts as present): at
+  least 22 characters from `A-Z a-z 0-9 - . _ ~`, so it needs no escaping in
+  a URL path; generated randomly with at least 128 random bits; and different
+  from every principal's token.
   `app.rate` follows the `rate` format (§8) and defaults to `30/min`.
 - Each `limits` value must be a positive integer.
 - Unknown keys are an error, so typos are never silently ignored.
@@ -394,6 +396,10 @@ item and the key, but never prints a secret value.
   - One JSON object per line, written to stderr.
   - Record: time, principal name, audience name, method, path (without query),
     result status code, duration in milliseconds (`duration_ms`).
+  - Log the path only for known routes (`/push/...`, `/heartbeat`,
+    `/healthz`, and the App channel as below); log every other path as
+    `<other>`. Old links keep calling bark-server's former routes, such as
+    `/<device_key>/...`, with device keys in the path.
   - Never record: tokens, the query `k`, device keys, `upstream.prefix`, `upstream.password`, or push
     content.
   - On authentication failure the principal name is empty, and the attempted
