@@ -1,0 +1,37 @@
+# Example bark-gate configuration. All values are synthetic.
+# The real file contains secrets: set its mode to 0600.
+listen: 127.0.0.1:8090
+
+upstream:
+  url: http://127.0.0.1:8081
+  prefix: EXAMPLEPREFIX          # bark-server's url_prefix, without slashes
+  timeout: 10s
+  # user: EXAMPLEUSER            # optional; bark-server --user / --password
+  # password: EXAMPLEPASSWORD0000
+
+limits:                          # optional; these are the defaults
+  title: 256
+  subtitle: 256
+  body: 3072
+
+audiences:
+  alice: [EXAMPLEDEVICEKEY1, EXAMPLEDEVICEKEY2]
+  bob:   [EXAMPLEDEVICEKEY3]
+  home:  [EXAMPLEDEVICEKEY1, EXAMPLEDEVICEKEY2, EXAMPLEDEVICEKEY3]
+
+principals:
+  host-a-monitor:
+    token: EXAMPLETOKENHEADER0000000000000000
+    via: header
+    audiences: [alice]
+    set: {level: timeSensitive, group: monitor}
+    rate: 30/min
+    heartbeat:
+      timeout: 45m
+      notify: [alice]
+      set: {level: timeSensitive, group: monitor}
+  bob-shortcut:
+    token: EXAMPLETOKENURL00000000000000000000
+    via: url
+    audiences: [bob]
+    rate: 10/min

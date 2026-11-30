@@ -1,0 +1,137 @@
+package config
+
+import (
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/d0u9/bark-gate/internal/access"
+	"github.com/d0u9/bark-gate/internal/push"
+	"github.com/d0u9/bark-gate/internal/ratelimit"
+	"github.com/d0u9/bark-gate/internal/watchdog"
+)
+
+// Secrets used in fixtures; no error may contain any of them.
+var secrets = []string{"EXAMPLETOKEN", "EXAMPLEDEVICEKEY", "EXAMPLEPREFIX", "EXAMPLEPASSWORD", "SECRET"}
+
+const valid = `
+listen: 127.0.0.1:8090
+upstream:
+  url: http://127.0.0.1:8081
+  prefix: EXAMPLEPREFIX
+  timeout: 10s
+  user: EXAMPLEUSER
+  password: EXAMPLEPASSWORD0000
+limits: {body: 1000}
+audiences:
+  alice: [EXAMPLEDEVICEKEY1, EXAMPLEDEVICEKEY2]
+  home: [EXAMPLEDEVICEKEY2, EXAMPLEDEVICEKEY3]
+principals:
+  host-a-monitor:
+    token: EXAMPLETOKENHEADER0000000000000000
+    via: header
+    audiences: [alice]
+    set: {level: critical}
+    rate: 30/min
+    heartbeat:
+      timeout: 45m
+      notify: [alice, home]
+      set: {group: monitor}
+  bob-shortcut:
+    token: EXAMPLETOKENURL00000000000000000000
+    via: url
+`
+
+func TestLoadValid(t *testing.T) {
+	c, err := Load(strings.NewReader(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Listen != "127.0.0.1:8090" || c.Upstream != (Upstream{"http://127.0.0.1:8081", "EXAMPLEPREFIX", "EXAMPLEUSER", "EXAMPLEPASSWORD0000", 10 * time.Second}) {
+		t.Errorf("listen/upstream: %+v %+v", c.Listen, c.Upstream)
+	}
+	if c.Limits != (push.Limits{Title: 256, Subtitle: 256, Body: 1000}) {
+		t.Errorf("limits: %+v", c.Limits)
+	}
+	if !reflect.DeepEqual(c.Rates, map[string]ratelimit.Rate{"host-a-monitor": {N: 30, Per: time.Minute}}) {
+		t.Errorf("rates: %+v", c.Rates)
+	}
+	want := []watchdog.Target{{Principal: "host-a-monitor", Timeout: 45 * time.Minute,
+		Keys: []string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2", "EXAMPLEDEVICEKEY3"}, Set: push.Set{"group": "monitor"}}}
+	if !reflect.DeepEqual(c.Heartbeats, want) {
+		t.Errorf("heartbeats: %+v", c.Heartbeats)
+	}
+	g, ok := c.Directory.Push(access.Credential{Token: "EXAMPLETOKENHEADER0000000000000000", Via: access.ViaHeader}, "alice")
+	if !ok || !reflect.DeepEqual(g.Set, push.Set{"level": "critical"}) {
+		t.Errorf("directory push: %+v %v", g, ok)
+	}
+	if _, ok := c.Directory.Heartbeat(access.Credential{Token: "EXAMPLETOKENURL00000000000000000000", Via: access.ViaURL}); ok {
+		t.Error("principal without heartbeat may heartbeat")
+	}
+}
+
+func TestLoadExample(t *testing.T) {
+	f, err := os.Open("../../examples/config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := Load(f); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Each case edits the valid config so that one rule fails.
+func TestLoadRejects(t *testing.T) {
+	cases := map[string]struct{ old, new, want string }{
+		"listen missing":        {"listen: 127.0.0.1:8090", "", "listen:"},
+		"url not http":          {"url: http://127.0.0.1:8081", "url: ftp://127.0.0.1", "upstream.url:"},
+		"prefix with slash":     {"prefix: EXAMPLEPREFIX", "prefix: /EXAMPLEPREFIX", "upstream.prefix:"},
+		"prefix missing":        {"prefix: EXAMPLEPREFIX", "", "upstream.prefix:"},
+		"timeout missing":       {"timeout: 10s\n  user", "user", "upstream.timeout:"},
+		"timeout bad":           {"timeout: 10s", "timeout: SECRETx", "invalid value"},
+		"user without password": {"password: EXAMPLEPASSWORD0000", "", "upstream:"},
+		"empty password":        {"password: EXAMPLEPASSWORD0000", `password: ""`, "upstream:"},
+		"limit zero":            {"body: 1000", "body: 0", "limits:"},
+		"limit not int":         {"body: 1000", "body: SECRETx", "invalid value"},
+		"audience name":         {"alice: [", "Alice: [", "audiences.Alice:"},
+		"audience empty":        {"home: [EXAMPLEDEVICEKEY2, EXAMPLEDEVICEKEY3]", "home: []", "audiences.home:"},
+		"audience empty key":    {"home: [EXAMPLEDEVICEKEY2, EXAMPLEDEVICEKEY3]", `home: [""]`, "audiences.home:"},
+		"principal name":        {"bob-shortcut:", "bob_shortcut:", "principals.bob_shortcut:"},
+		"token missing":         {"token: EXAMPLETOKENURL00000000000000000000", "", "bob-shortcut.token:"},
+		"token short":           {"EXAMPLETOKENURL00000000000000000000", "EXAMPLETOKENURL000000", "bob-shortcut.token:"},
+		"token duplicate":       {"EXAMPLETOKENURL00000000000000000000", "EXAMPLETOKENHEADER0000000000000000", "same token"},
+		"via bad":               {"via: url", "via: query", "bob-shortcut.via:"},
+		"audience unknown":      {"audiences: [alice]", "audiences: [EXAMPLEDEVICEKEY1]", "host-a-monitor.audiences:"},
+		"set key":               {"set: {level: critical}", "set: {title: SECRETx}", "host-a-monitor.set:"},
+		"set level":             {"set: {level: critical}", "set: {level: SECRETx}", "host-a-monitor.set:"},
+		"heartbeat set key":     {"set: {group: monitor}", "set: {device_keys: SECRETx}", "heartbeat.set:"},
+		"rate bad":              {"rate: 30/min", "rate: 30/day", "host-a-monitor.rate:"},
+		"heartbeat timeout":     {"timeout: 45m", "timeout: 59s", "heartbeat.timeout:"},
+		"notify missing":        {"notify: [alice, home]", "", "heartbeat.notify:"},
+		"notify unknown":        {"notify: [alice, home]", "notify: [alice, EXAMPLEDEVICEKEY9]", "heartbeat.notify:"},
+		"unknown key":           {"via: url", "via: url\n    tokn: SECRETx", `unknown key "tokn"`},
+		"syntax":                {"via: url", "via: [SECRETx", "invalid YAML"},
+		"empty":                 {valid, "", "config is empty"},
+	}
+	for name, tc := range cases {
+		if !strings.Contains(valid, tc.old) {
+			t.Fatalf("%s: fixture lacks %q", name, tc.old)
+		}
+		_, err := Load(strings.NewReader(strings.Replace(valid, tc.old, tc.new, 1)))
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: error %q lacks %q", name, err, tc.want)
+		}
+		for _, s := range secrets {
+			if strings.Contains(err.Error(), s) {
+				t.Errorf("%s: error contains %s: %q", name, s, err)
+			}
+		}
+	}
+}
