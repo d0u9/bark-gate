@@ -414,8 +414,10 @@ item and the key, but never prints a secret value.
   - Forward paths unchanged.
   - Log the path without the query. The query of a url-mode GET holds both the
     token and the push content, so removing only `k` is not enough.
-  - Replace the key in `/app/<app_key>/...` paths with a placeholder before
-    logging; the path itself carries the App channel key.
+  - Log every `/app/` path as a placeholder: the path itself carries the App
+    channel key, and some paths add a device key after it.
+  - Do not log the proxy's own 404s: old links keep calling bark-server's
+    former routes, such as `/<device_key>/...`, with device keys in the path.
   - Scrub every log the proxy writes, not only the access log. Verified
     behavior (2026-11-30): Caddy 2.11.9 site-level log filters do not apply to
     `http.log.error`, which needs a filter on the default logger; nginx

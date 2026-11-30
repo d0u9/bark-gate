@@ -9,30 +9,28 @@ each requirement against your configuration.
 
 ### Routing
 
-1. **Send only bark-gate's paths to bark-gate:** `/push/`, `/heartbeat`, and
-   optionally `/healthz`.
-2. **Never expose bark-server's push endpoints.** Anyone who knows the prefix
-   can push through bark-server's `/<prefix>/push`, its legacy
-   `/<prefix>/<device_key>/...` paths, and `/<prefix>/mcp` (bark-server
-   v2.2.9 and later), bypassing bark-gate entirely. Never forward
-   `/<prefix>/*` as a whole. If the Bark app must register over the public
-   network, allow only these paths and return 404 for everything else:
-   - `/<prefix>/register` (POST, and GET for older apps)
-   - `/<prefix>/register/<device_key>` (GET)
-   - `/<prefix>/ping` (GET)
-
-   Safer still: do not expose bark-server at all, and register devices over a
-   VPN or local network.
-3. **Keep bark-server on loopback or a private network** so it cannot be
-   reached around the proxy.
+1. **Send only bark-gate's paths to bark-gate:** `/push/`, `/heartbeat`,
+   `/app/` (the [App channel](../README.md#bark-app)) and optionally
+   `/healthz`. Answer everything else with 404 at the proxy.
+2. **Route nothing to bark-server.** Anyone who reaches it can push through
+   its `/push`, legacy `/<device_key>/...` and `/mcp` (bark-server v2.2.9 and
+   later) endpoints, bypassing bark-gate. The Bark app registers through
+   bark-gate's App channel instead.
+3. **Keep bark-server on loopback** so it cannot be reached around the proxy.
 4. **Forward paths unchanged.** Do not strip or rewrite prefixes.
 
 ### Logging
 
 5. **Log the path, never the query.** A url-mode GET carries the token in `k`
-   *and* the push content in `title` and `body`. Removing only `k` still logs
-   the content.
-6. **Scrub every log the proxy writes, not only the access log.** Error logs
+   *and* the push content in `title` and `body`; an App channel registration
+   carries the device token and key. Removing only `k` still logs the rest.
+6. **Hide the App channel path.** `/app/<app_key>/...` carries the App channel
+   key in the path itself, and paths such as the Bark app's test push add a
+   device key after it. Log every `/app/` path as a placeholder.
+7. **Do not log the proxy's own 404s.** Old links and shortcuts keep calling
+   bark-server's former routes, such as `/<device_key>/...`, which put device
+   keys in the path.
+8. **Scrub every log the proxy writes, not only the access log.** Error logs
    often contain the full request URI:
    - Caddy's site-level `log` filters do not apply to its error log
      (`http.log.error`); add the same filter to the default logger.
@@ -41,7 +39,7 @@ each requirement against your configuration.
      Set that server's `error_log` to `crit`, and accept losing those
      diagnostics, or treat the error log as secret.
    - A CDN or WAF in front keeps its own logs too.
-7. **Never log `Authorization`.** Caddy redacts it by default; do not enable
+9. **Never log `Authorization`.** Caddy redacts it by default; do not enable
    `log_credentials`. In nginx, do not put `$http_authorization` in a log
    format.
 
@@ -50,26 +48,27 @@ prevents. Prefer header tokens wherever the client allows it.
 
 ### Requests
 
-8. **Pass `Authorization` through unchanged.** Do not add proxy basic auth on
-   bark-gate paths; it uses the same header.
-9. **Allow bodies of at least 16 KiB.**
-10. **Set the proxy's read timeout above `upstream.timeout`.** Otherwise the
+10. **Pass `Authorization` through unchanged.** Do not add proxy basic auth on
+    bark-gate paths; it uses the same header.
+11. **Allow bodies of at least 16 KiB.**
+12. **Set the proxy's read timeout above `upstream.timeout`.** Otherwise the
     proxy answers 504 while the push still succeeds, the sender retries, and
     the phone gets the push twice.
-11. **Do not cache or retry push requests.** A GET push is idempotent in HTTP
+13. **Do not cache or retry push requests.** A GET push is idempotent in HTTP
     terms, so caches and retry logic may treat it as safe. bark-gate sends
     `Cache-Control: no-store` on every response, but do not configure caching
     or upstream retries for these paths either.
-12. **Restrict source addresses here, if needed.** bark-gate ignores
+14. **Restrict source addresses here, if needed.** bark-gate ignores
     `X-Forwarded-For` and makes no decision by client IP.
 
 ## Caddy
 
-Tested 2026-11-30 with Caddy v2.11.9 (`caddy:2` image): every allowlisted
-path reached the right backend unchanged, every other bark-server path
-returned 404 (including `../`, `%2e%2e` and `%2f` traversal attempts), and no
-token or push content appeared in the access log or the error log with the
-upstream down.
+Tested 2026-11-30 with Caddy v2.11.9 (`caddy:2` image): every bark-gate path
+reached bark-gate unchanged; bark-server's former routes, other paths, and
+`../`, `%2e%2e` and `%2f` traversal attempts returned 404 without reaching any
+backend; and with bark-gate down, neither the access log nor the error log
+contained a token, the App channel key, a device token, a device key or push
+content.
 
 ```caddyfile
 {
@@ -77,7 +76,10 @@ upstream down.
 	# filter below does not reach.
 	log default {
 		format filter {
-			request>uri regexp "\?.*$" ""
+			request>uri multi_regexp {
+				regexp "(?i)^/app/.*$" "/app/<redacted>"
+				regexp "\?.*$" ""
+			}
 		}
 	}
 }
@@ -86,30 +88,28 @@ push.example.com {
 	log {
 		output file /var/log/caddy/push.example.com.log
 		format filter {
-			request>uri regexp "\?.*$" ""
+			request>uri multi_regexp {
+				regexp "(?i)^/app/.*$" "/app/<redacted>"
+				regexp "\?.*$" ""
+			}
 		}
 	}
 
-	@gate path /push/* /heartbeat /healthz
+	@gate path /push/* /heartbeat /healthz /app/*
 	handle @gate {
 		reverse_proxy 127.0.0.1:8090
 	}
 
-	# Remove this block if devices register over a private network instead.
-	@register path /EXAMPLEPREFIX/register /EXAMPLEPREFIX/register/* /EXAMPLEPREFIX/ping
-	handle @register {
-		reverse_proxy 127.0.0.1:8081
-	}
-
 	handle {
+		log_skip
 		respond 404
 	}
 }
 ```
 
-Caddy's path matcher is case-insensitive, so `/EXAMPLEPREFIX/REGISTER` also
-reaches bark-server's registration endpoint. This exposes nothing beyond the
-allowlist.
+Caddy's path matcher is case-insensitive, so `/APP/...` and `/PUSH/...` also
+reach bark-gate, which answers them with 404. The `(?i)` in the filter hides
+such paths too.
 
 ## nginx
 
@@ -119,8 +119,12 @@ and were not part of the test.
 
 ```nginx
 # In the http block.
+map $uri $bark_gate_path {
+	~*^/app/ /app/<redacted>;
+	default  $uri;
+}
 log_format bark_gate escape=json
-	'{"time":"$time_iso8601","method":"$request_method","path":"$uri","status":$status,"duration":$request_time}';
+	'{"time":"$time_iso8601","method":"$request_method","path":"$bark_gate_path","status":$status,"duration":$request_time}';
 
 server {
 	listen 443 ssl;
@@ -128,7 +132,7 @@ server {
 	ssl_certificate     /etc/ssl/push.example.com.crt;
 	ssl_certificate_key /etc/ssl/push.example.com.key;
 
-	# Path only, no query, no headers.
+	# Path only, no query, no headers, App channel key hidden.
 	access_log /var/log/nginx/push.example.com.log bark_gate;
 	# At level "error", nginx logs full request lines including the query.
 	error_log /var/log/nginx/push.example.com.error.log crit;
@@ -136,13 +140,9 @@ server {
 	location /push/       { proxy_pass http://127.0.0.1:8090; proxy_read_timeout 15s; }
 	location = /heartbeat { proxy_pass http://127.0.0.1:8090; }
 	location = /healthz   { proxy_pass http://127.0.0.1:8090; }
+	location /app/        { proxy_pass http://127.0.0.1:8090; }
 
-	# Remove these if devices register over a private network instead.
-	location = /EXAMPLEPREFIX/register { proxy_pass http://127.0.0.1:8081; }
-	location /EXAMPLEPREFIX/register/  { proxy_pass http://127.0.0.1:8081; }
-	location = /EXAMPLEPREFIX/ping     { proxy_pass http://127.0.0.1:8081; }
-
-	location / { return 404; }
+	location / { access_log off; return 404; }
 }
 ```
 
@@ -153,8 +153,16 @@ whatever you configure.
 ## Contributing an example
 
 An example for another proxy is welcome if it meets every requirement above
-and states the version and date it was tested on. Test at least: each
-allowlisted path reaches the right backend unchanged; bark-server's `/push`,
-`/<device_key>/...`, `/mcp` and traversal variants return 404; and with
-bark-gate stopped, neither the access log nor the error log contains `k`,
-`title`, `body` or `Authorization` values. Use only synthetic values.
+and states the version and date it was tested on. Test at least:
+
+- each bark-gate path, including `/app/<app_key>/ping` and
+  `/app/<app_key>/register?...`, reaches bark-gate unchanged;
+- bark-server's routes (`/<prefix>/push`, `/<prefix>/register`, `/push`,
+  `/register`, `/<device_key>/...`, `/mcp`) and traversal variants return 404
+  without reaching any backend;
+- with bark-gate stopped, neither the access log nor the error log contains
+  `k`, `title`, `body`, `Authorization`, the App channel key, `devicetoken` or
+  a device key, including for `/app/<app_key>/<device_key>/...` and
+  `/<device_key>/...`.
+
+Use only synthetic values.

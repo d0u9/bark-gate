@@ -374,8 +374,9 @@ tested Caddy and nginx configs are in
 - Route nothing to bark-server: its `/push`, legacy `/<device_key>/...` and
   `/mcp` endpoints push without bark-gate. Keep it on loopback.
 - Log the path without the query, in every log the proxy writes, error logs
-  included. Replace the key in `/app/<app_key>/...` with a placeholder. Never
-  log `Authorization`.
+  included. Log every `/app/` path as a placeholder, and do not log the
+  proxy's own 404s, whose paths can hold device keys. Never log
+  `Authorization`.
 - Allow bodies of at least 16 KiB, set the read timeout above
   `upstream.timeout`, and do not cache or retry push requests.
 
