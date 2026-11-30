@@ -41,8 +41,8 @@ sender ──https──> reverse proxy (TLS) ──http──> bark-gate ──
 - **One instance.** Rate limits and heartbeat state live in each process. With
   heartbeats enabled, run exactly one instance; otherwise a heartbeat reaches
   only one instance and the others report it lost.
-- **bark-server basic auth** (`--user`/`--password`) is not supported yet:
-  bark-gate cannot push to a bark-server that requires it.
+- **bark-server basic auth.** If bark-server runs with `--user` and
+  `--password`, set `upstream.user` and `upstream.password` to match.
 - **Batch size.** If bark-server runs with `--max-batch-push-count`, every
   audience must be within that limit, or its pushes fail with 502.
 
@@ -107,6 +107,8 @@ upstream:
   url: http://127.0.0.1:8081
   prefix: EXAMPLEPREFIX          # bark-server's url_prefix, without slashes
   timeout: 10s
+  # user: EXAMPLEUSER            # optional; bark-server --user / --password
+  # password: EXAMPLEPASSWORD0000
 
 limits:                          # optional; these are the defaults
   title: 256
@@ -141,6 +143,7 @@ principals:
 | `listen` | Address to listen on. Use loopback or an internal address |
 | `upstream.url` | bark-server base URL |
 | `upstream.prefix` | bark-server's `url_prefix`, without slashes |
+| `upstream.user`, `upstream.password` | Optional bark-server basic auth; both or neither. The password is a secret |
 | `upstream.timeout` | Timeout for each upstream request |
 | `limits.title`, `limits.subtitle`, `limits.body` | Maximum field sizes in UTF-8 bytes |
 | `audiences.<name>` | Device keys of one audience; must not be empty |
@@ -301,7 +304,7 @@ tested Caddy and nginx configs are in
 
 bark-gate writes one JSON object per line to stderr: time, principal, audience,
 method, path without query, status and duration. It never logs tokens, `k`,
-device keys, `upstream.prefix` or push content. Failed authentication logs an
+device keys, `upstream.prefix`, `upstream.password` or push content. Failed authentication logs an
 empty principal.
 
 ## Security model

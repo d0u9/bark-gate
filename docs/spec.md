@@ -235,6 +235,7 @@ anyone noticing.
 ```text
 POST <upstream.url>/<upstream.prefix>/push
 Content-Type: application/json
+Authorization: Basic <base64(upstream.user:upstream.password)>   # only if configured
 
 {"device_keys": ["<key1>", "<key2>"], "title": "...", "body": "...", "level": "...", "group": "..."}
 ```
@@ -246,6 +247,10 @@ Content-Type: application/json
 - **One request**: the push endpoint targets one audience at a time, so it maps
   to one upstream request. Only the watchdog sends to several audiences at once;
   see §5 for the merge rule.
+- **Basic auth**: if `upstream.user` and `upstream.password` are set, every
+  request carries HTTP basic auth, for bark-servers run with `--user` and
+  `--password`. A bark-server that rejects the credentials answers 418; that is
+  a failed push like any other.
 - **Timeout**: must be set, for example 10 seconds.
 - **No retries**: a failed push returns 502, and the sender decides whether to
   resend. See §5 for watchdog retries.
@@ -291,6 +296,8 @@ upstream:
   url: http://127.0.0.1:8081
   prefix: EXAMPLEPREFIX          # bark-server's url_prefix, without slashes
   timeout: 10s
+  # user: EXAMPLEUSER            # optional; bark-server --user / --password
+  # password: EXAMPLEPASSWORD0000
 
 limits:                          # optional; these are the defaults
   title: 256
@@ -337,6 +344,8 @@ item and the key, but never prints a secret value.
 - `set` keys must be in the allowlist, and `level` must be a valid value.
 - `heartbeat.timeout` must be at least 1 minute; every audience in
   `heartbeat.notify` must exist.
+- `upstream.user` and `upstream.password` are both set or both absent, and
+  neither is empty when set. The password is a secret.
 - Each `limits` value must be a positive integer.
 - Unknown keys are an error, so typos are never silently ignored.
 
@@ -366,7 +375,7 @@ item and the key, but never prints a secret value.
   - One JSON object per line, written to stderr.
   - Record: time, principal name, audience name, method, path (without query),
     result status code, duration.
-  - Never record: tokens, the query `k`, device keys, `upstream.prefix`, or push
+  - Never record: tokens, the query `k`, device keys, `upstream.prefix`, `upstream.password`, or push
     content.
   - On authentication failure the principal name is empty, and the attempted
     token is not recorded.
@@ -499,7 +508,4 @@ item and the key, but never prints a secret value.
 
 ## 15. Open questions
 
-- **bark-server basic auth.** bark-server can require HTTP basic auth on every
-  endpoint except `/ping`, `/register` and `/healthz` (`--user`,
-  `--password`). v1 cannot push to such a server. Candidate: optional
-  `upstream.user` and `upstream.password`, treated as secrets. Not decided.
+None at present.

@@ -175,7 +175,7 @@ pass. If a change seems to require it, stop and ask the maintainer.**
    - Guard: timing cannot be unit-tested reliably; `access` has a single exit
      for denials, and reviews check for early returns.
 4. **No secrets in output** (§7, §9). Logs, error messages and `-check` output
-   never contain a token, the query `k`, a device key, `upstream.prefix` or push
+   never contain a token, the query `k`, a device key, `upstream.prefix`, `upstream.password` or push
    content. Log the request path without its query.
    - Guard: every test logs through one capturing logger that fails the test if
      any fixture secret appears, including on upstream timeout and connection
