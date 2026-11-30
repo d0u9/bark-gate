@@ -1,0 +1,355 @@
+# bark-gate
+
+Access-control gateway for self-hosted [Bark](https://github.com/Finb/bark-server)
+push servers: per-sender tokens and ACLs, recipient audiences that hide device
+keys, payload allowlisting, rate limits, and a heartbeat watchdog.
+
+## Why
+
+bark-server's only access control is its path prefix (`url_prefix`), shared by
+the whole site, and the device keys themselves. Every sender has to hold both,
+one leak means re-registering phones, and there is no way to limit whom a sender
+can push to or what it can push.
+
+bark-gate sits in front of bark-server. Each sender gets its own token and a
+policy. bark-gate checks the token and the policy, then rewrites the request
+into bark-server's batch push endpoint. Senders never see device keys or the
+prefix.
+
+## Deployment
+
+```text
+sender ──https──> reverse proxy (TLS) ──http──> bark-gate ──http──> bark-server ──> APNs
+```
+
+- bark-gate does not terminate TLS. Bind it to loopback or an internal address
+  and put a reverse proxy in front. See [Reverse proxy](#reverse-proxy).
+- It usually runs on the same machine as bark-server and reaches it over
+  loopback.
+- It only handles pushes and heartbeats. It does not proxy bark-server's other
+  endpoints (`/register`, `/ping`, `/healthz`).
+- Requires bark-server v2.1.9 or later (batch push).
+
+### Deployment notes
+
+- **Without a reverse proxy.** Tokens then travel in clear text. Do this only on
+  a network that is already encrypted and trusted, such as WireGuard or
+  Tailscale.
+- **Docker.** Inside a container, `127.0.0.1` is the container itself. Listen on
+  the container's network address, and point `upstream.url` at bark-server's
+  container name, not `localhost`.
+- **One instance.** Rate limits and heartbeat state live in each process. With
+  heartbeats enabled, run exactly one instance; otherwise a heartbeat reaches
+  only one instance and the others report it lost.
+- **bark-server basic auth** (`--user`/`--password`) is not supported yet:
+  bark-gate cannot push to a bark-server that requires it.
+- **Batch size.** If bark-server runs with `--max-batch-push-count`, every
+  audience must be within that limit, or its pushes fail with 502.
+
+## Install
+
+Download a binary from
+[GitHub Releases](https://github.com/d0u9/bark-gate/releases). Assets are bare
+binaries named `bark-gate_<os>_<arch>`:
+
+- `bark-gate_linux_amd64`, `bark-gate_linux_arm64`
+- `bark-gate_darwin_amd64`, `bark-gate_darwin_arm64`
+
+Tags are `v<version>`. GitHub shows a sha256 digest for each asset.
+
+```bash
+chmod +x bark-gate_linux_amd64
+```
+
+```bash
+bark-gate -config /etc/bark-gate/config.yaml
+```
+
+```bash
+bark-gate -check -config /etc/bark-gate/config.yaml
+```
+
+```bash
+bark-gate -version
+```
+
+`-check` validates the config without starting the server; the exit code
+reports the result.
+
+## Concepts
+
+| Concept | Meaning |
+| --- | --- |
+| **Principal** | One sender: a program, or one client of one person. Exactly one token |
+| **`via`** | Where the token goes: `header` (`Authorization: Bearer`) or `url` (query parameter `k`). A token is invalid in the other position |
+| **Audience** | A named set of device keys, such as `alice` for alice's phones. Senders only see audience names |
+| **Policy** | Per principal: allowed audiences, forced fields (`set`), rate limit, heartbeat |
+
+Bark's own `group` field controls notification grouping on the phone. In
+bark-gate, recipients are always called audiences, never groups.
+
+**Header or url.** URLs leak into browser history, client logs and proxy logs.
+Use header tokens for services. Use a separate url token, with a smaller
+policy, only for clients that can take nothing but a URL (simple iOS Shortcuts,
+"Bark notification" settings in other apps). If one person needs both, configure
+two principals. Replacing a leaked url token leaves header tokens untouched.
+
+## Configuration
+
+One YAML file. bark-gate only reads it; it never generates, rotates or stores
+secrets. The file contains secrets: set its mode to `0600`. Config changes take
+effect after a restart; there is no hot reload.
+
+```yaml
+listen: 127.0.0.1:8090
+
+upstream:
+  url: http://127.0.0.1:8081
+  prefix: EXAMPLEPREFIX          # bark-server's url_prefix, without slashes
+  timeout: 10s
+
+limits:                          # optional; these are the defaults
+  title: 256
+  subtitle: 256
+  body: 3072
+
+audiences:
+  alice: [EXAMPLEDEVICEKEY1, EXAMPLEDEVICEKEY2]
+  bob:   [EXAMPLEDEVICEKEY3]
+  home:  [EXAMPLEDEVICEKEY1, EXAMPLEDEVICEKEY2, EXAMPLEDEVICEKEY3]
+
+principals:
+  host-a-monitor:
+    token: EXAMPLETOKENHEADER0000000000000000
+    via: header
+    audiences: [alice]
+    set: {level: timeSensitive, group: monitor}
+    rate: 30/min
+    heartbeat:
+      timeout: 45m
+      notify: [alice]
+      set: {level: timeSensitive, group: monitor}
+  bob-shortcut:
+    token: EXAMPLETOKENURL00000000000000000000
+    via: url
+    audiences: [bob]
+    rate: 10/min
+```
+
+| Key | Meaning |
+| --- | --- |
+| `listen` | Address to listen on. Use loopback or an internal address |
+| `upstream.url` | bark-server base URL |
+| `upstream.prefix` | bark-server's `url_prefix`, without slashes |
+| `upstream.timeout` | Timeout for each upstream request |
+| `limits.title`, `limits.subtitle`, `limits.body` | Maximum field sizes in UTF-8 bytes |
+| `audiences.<name>` | Device keys of one audience; must not be empty |
+| `principals.<name>.token` | The principal's token; at least 22 characters, unique |
+| `principals.<name>.via` | `header` or `url` |
+| `principals.<name>.audiences` | Audiences this principal may push to |
+| `principals.<name>.set` | Fields forced onto every push; keys: `level`, `group`, `sound`, `icon`, `url` |
+| `principals.<name>.rate` | Token bucket such as `30/min` or `5/s`; omit for no limit |
+| `principals.<name>.heartbeat.timeout` | Silence longer than this is "lost"; at least `1m` |
+| `principals.<name>.heartbeat.notify` | Audiences alerted on loss and recovery |
+| `principals.<name>.heartbeat.set` | Fields forced onto watchdog alerts |
+
+`level` accepts `active`, `timeSensitive` and `passive`; `critical` is accepted
+only when written explicitly in a policy.
+
+**Why the body limit is 3072.** APNs rejects notifications over 4096 bytes, and
+bark-server does not check the size before sending. Its payload also carries
+the sound, category, group and every extension field, and JSON escaping can
+make text longer. Raising the limits lets long pushes fail at APNs with 502.
+
+**Validation.** bark-gate refuses to start if any rule fails, and names the item
+and key without printing secret values:
+
+- audience and principal names match `[a-z0-9-]`;
+- audiences are not empty; every referenced audience exists;
+- tokens are present, unique and at least 22 characters;
+- `via` is `header` or `url`;
+- `set` keys are allowed and `level` values are valid;
+- `heartbeat.timeout` is at least 1 minute;
+- `limits` values are positive integers;
+- unknown keys are errors, so typos never pass silently.
+
+**Tokens** must come from a random generator with at least 128 bits of
+entropy. Because such tokens cannot be guessed, bark-gate does not rate-limit
+failed authentication and makes no decisions by IP.
+
+## HTTP interface
+
+### Push
+
+Header token, POST only:
+
+```text
+POST /push/<audience>
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"title": "Disk", "body": "host-a: /var at 91%", "subtitle": "warning"}
+```
+
+Url token, GET or POST:
+
+```text
+GET  /push/<audience>?k=<token>&title=Disk&body=host-a%3A%20%2Fvar%20at%2091%25
+POST /push/<audience>?k=<token>          (JSON body as above)
+```
+
+- Only `title`, `body` and `subtitle` are accepted; `body` is required. Any
+  other field (`device_keys`, `level`, `group`, `url`, `sound`, ...) is dropped
+  without an error and counted in the log.
+- Fields are limited in UTF-8 bytes by `limits` (default 256 / 256 / 3072).
+  Longer values are rejected with 400, never truncated. The whole request body
+  is capped at 16 KiB.
+- The policy's `set` fields are applied last; senders cannot override them.
+- POST bodies need media type `application/json`; parameters such as
+  `charset=utf-8` are fine.
+- Query values are decoded like Go's `net/url`: percent-encoded UTF-8, and `+`
+  means a space. Encode a literal `+` as `%2B`.
+
+### Heartbeat
+
+```text
+POST /heartbeat
+Authorization: Bearer <token>
+```
+
+```text
+GET /heartbeat?k=<token>
+```
+
+Only principals with a `heartbeat` policy may call it. Method rules are the
+same as for push.
+
+### Health
+
+`GET /healthz` returns `ok`. It needs no token, does not check bark-server, and
+reveals no configuration.
+
+### Responses
+
+| Status | Meaning |
+| --- | --- |
+| 200 `{"ok":true}` | Push accepted by bark-server for every device |
+| 204 | Heartbeat recorded |
+| 400 | Invalid JSON, a field that is not a string, missing `body`, or a field over its limit |
+| 404 (empty) | Any authentication or authorization failure |
+| 405 | Wrong method for this token's `via` |
+| 413 | Request body over 16 KiB |
+| 415 | POST without media type `application/json` |
+| 429 | Rate limit exceeded |
+| 502 (empty) | bark-server failed, timed out, or rejected any device |
+
+Every authentication and authorization failure returns the same empty 404,
+whatever the cause: no token, both a Bearer header and `k`, a wrong token, a
+token in the wrong position, an audience that is unknown or not granted, or a
+principal without heartbeat permission calling `/heartbeat`. The response does
+not say which check failed. 400, 405, 413, 415 and 429 are only returned after
+authentication succeeds.
+
+bark-gate never passes bark-server's response through. If any device in the
+audience fails, for example an unknown device key, the whole push counts as
+failed and returns 502. There are no retries; the sender decides whether to
+resend.
+
+Every response carries `Cache-Control: no-store`.
+
+## Heartbeat watchdog
+
+A path nobody uses can break without anyone noticing. A principal with a
+`heartbeat` policy is expected to call `/heartbeat` at least once per
+`timeout`.
+
+- bark-gate checks every `min(1m, timeout / 4)`.
+- It pushes once when a principal goes silent and once when it comes back; no
+  repeats, no escalation:
+  - `host-a-monitor: heartbeat lost, last seen 2026-01-02T03:04:05Z`
+  - `host-a-monitor: heartbeat restored, last seen 2026-01-02T04:10:00Z`
+- If the alert push fails, the state change is not recorded and the alert is
+  retried on the next check. Alerts can be delayed by an upstream outage, but
+  not lost.
+- Alerts to several audiences go out as one push with deduplicated device keys.
+- Heartbeats and pushes have separate rate limit buckets, both at the
+  principal's `rate`.
+
+**Restarts.** State lives in memory only. On start, every principal is treated
+as if it had just sent a heartbeat, so a restart never causes a false alarm.
+The cost: a principal that was already silent before the restart is reported
+only after another full `timeout`. Principals added to the config also start
+their grace period at startup; removed ones are no longer checked.
+
+## Reverse proxy
+
+Any reverse proxy works if it meets these requirements. Details, reasons and
+tested Caddy and nginx configs are in
+[docs/reverse-proxy.md](docs/reverse-proxy.md).
+
+- Route only `/push/`, `/heartbeat` and optionally `/healthz` to bark-gate.
+- Never forward `/<prefix>/*` to bark-server as a whole: its `/push`, legacy
+  `/<device_key>/...` and `/mcp` endpoints push without bark-gate. Expose only
+  the registration paths, or nothing.
+- Keep bark-server on loopback or a private network.
+- Log the path without the query, in every log the proxy writes, error logs
+  included. Never log `Authorization`.
+- Allow bodies of at least 16 KiB, set the read timeout above
+  `upstream.timeout`, and do not cache or retry push requests.
+
+## Logging
+
+bark-gate writes one JSON object per line to stderr: time, principal, audience,
+method, path without query, status and duration. It never logs tokens, `k`,
+device keys, `upstream.prefix` or push content. Failed authentication logs an
+empty principal.
+
+## Security model
+
+**What bark-gate protects against**
+
+- **A compromised sender.** Only that sender's token leaks. An attacker can push
+  only within its policy: its audiences, with its forced fields, at its rate.
+  Replacing that one token in the config and restarting stops it; the old token
+  stops working immediately.
+- **Senders learning device keys or the prefix.** They never receive them.
+- **Senders changing notification behavior.** Fields outside `title`, `body`
+  and `subtitle` are dropped, and policy fields are forced.
+
+**What it does not protect against**
+
+- **A compromised bark-gate or bark-server host.** Everything is lost.
+  bark-server's database holds the device tokens, and the APNs signing key is
+  public in bark-server's source, so an attacker can push directly, bypassing
+  bark-gate.
+- **A reverse proxy that exposes bark-server.** Forwarding more than the
+  registration paths lets anyone with the prefix push around bark-gate.
+- **Registration.** bark-server's registration endpoint is protected only by
+  the prefix, as before. Registering with an existing device key and a new
+  device token replaces that key's binding, so anyone with the prefix and a
+  device key can take over that phone's pushes. Keep device keys secret from
+  everyone; bark-gate keeps them away from senders.
+- **Accidental url token pushes.** Link previews and browser prefetch open URLs
+  on their own. A url-mode GET push link pasted into a chat app can send a push
+  once. Treat url-mode push links as live triggers.
+- **Leaks through the reverse proxy.** Proxy logs, CDN logs and error logs can
+  record url tokens and push content. Filter them as described above, and
+  prefer header tokens.
+- **Multiple instances.** Rate limits and heartbeat state are per process.
+
+## Development
+
+```bash
+go vet ./...
+```
+
+```bash
+go test -race ./...
+```
+
+See [AGENTS.md](AGENTS.md) for project rules and [docs/spec.md](docs/spec.md)
+for the full v1 specification.
+
+## License
+
+See [LICENSE](LICENSE).
