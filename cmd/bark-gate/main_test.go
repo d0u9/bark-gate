@@ -143,8 +143,20 @@ func TestRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if code := run(context.Background(), []string{"-check", "-config", path}, &out, &errOut); code != 0 || out.String() != "configuration ok\n" {
+	errOut.Reset()
+	if code := run(context.Background(), []string{"-check", "-config", path}, &out, &errOut); code != 0 || out.String() != "configuration ok\n" || errOut.Len() != 0 {
 		t.Errorf("-check: %d %q %q", code, out.String(), errOut.String())
+	}
+	// A config others can read still loads, with a warning.
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := run(context.Background(), []string{"-check", "-config", path}, &out, &errOut); code != 0 || !strings.Contains(errOut.String(), "readable by group or others") {
+		t.Errorf("-check of a 0644 config: %d %q", code, errOut.String())
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

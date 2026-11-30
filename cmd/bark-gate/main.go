@@ -24,6 +24,9 @@ import (
 // version is set at build time with -ldflags "-X main.version=v1.2.3".
 var version = "dev"
 
+// exposedConfig warns about a config file that others can read (spec §7).
+const exposedConfig = "the config file holds secrets but is readable by group or others; set its mode to 0600"
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -51,7 +54,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	f, err := os.Open(*path)
 	var cfg *config.Config
+	exposed := false
 	if err == nil {
+		if fi, statErr := f.Stat(); statErr == nil {
+			exposed = fi.Mode().Perm()&0o077 != 0
+		}
 		cfg, err = config.Load(f)
 		f.Close()
 	}
@@ -60,11 +67,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if *check {
+		if exposed {
+			fmt.Fprintln(stderr, "bark-gate: warning: "+exposedConfig)
+		}
 		fmt.Fprintln(stdout, "configuration ok")
 		return 0
 	}
 
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
+	if exposed {
+		logger.Warn(exposedConfig)
+	}
 	handler, wd := build(cfg, logger, time.Now)
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {

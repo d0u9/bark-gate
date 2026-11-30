@@ -212,9 +212,10 @@ pass. If a change seems to require it, stop and ask the maintainer.**
    `title`, `body`, `subtitle` and the policy's `set` fields.
    - Guard: the fake bark-server asserts the exact key set and values.
 7. **Hardened server** (§4, §9). `ReadHeaderTimeout`, `ReadTimeout`,
-   `WriteTimeout` and `IdleTimeout` are set; the body is capped at 16 KiB; no
-   decision uses the client IP or `X-Forwarded-For`; every response carries
-   `Cache-Control: no-store`.
+   `WriteTimeout` and `IdleTimeout` are set; headers are capped at 64 KiB and
+   the body at 16 KiB; no decision uses the client IP or `X-Forwarded-For`;
+   every response carries `Cache-Control: no-store` and
+   `X-Content-Type-Options: nosniff`.
 8. **Dependencies** (§11). Only the standard library, plus `gopkg.in/yaml.v3`.
    - Guard: a test fails if `go.mod` requires any other module.
 

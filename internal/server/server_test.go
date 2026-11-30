@@ -86,8 +86,8 @@ func (e env) do(t *testing.T, q req) *httptest.ResponseRecorder {
 	}
 	w := httptest.NewRecorder()
 	e.srv.ServeHTTP(w, r)
-	if w.Header().Get("Cache-Control") != "no-store" {
-		t.Errorf("%s %s: missing Cache-Control: no-store", q.method, q.target)
+	if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("%s %s: missing Cache-Control: no-store or X-Content-Type-Options: nosniff", q.method, q.target)
 	}
 	for _, s := range secrets {
 		if strings.Contains(w.Body.String(), s) {
@@ -288,7 +288,8 @@ func TestHealthz(t *testing.T) {
 func TestHTTPServerTimeouts(t *testing.T) {
 	logger, _ := barktest.NewLog(t)
 	s := HTTPServer(http.NotFoundHandler(), 10*time.Second, logger)
-	if s.ReadHeaderTimeout <= 0 || s.ReadTimeout <= 0 || s.IdleTimeout <= 0 || s.WriteTimeout <= 10*time.Second || s.ErrorLog == nil {
+	if s.ReadHeaderTimeout <= 0 || s.ReadTimeout <= 0 || s.IdleTimeout <= 0 || s.WriteTimeout <= 10*time.Second || s.ErrorLog == nil ||
+		s.MaxHeaderBytes != 64<<10 {
 		t.Errorf("timeouts: %+v", s)
 	}
 }
@@ -442,4 +443,33 @@ func TestAppNoContentType(t *testing.T) {
 	if ct := w.Header().Get("Content-Type"); ct != "" {
 		t.Errorf("Content-Type set to %q", ct)
 	}
+}
+
+// The header limit lets the largest legitimate request through and stops
+// oversized ones before any handler runs.
+func TestHeaderLimit(t *testing.T) {
+	e := newEnv(t)
+	ts := httptest.NewUnstartedServer(e.srv)
+	logger, _ := barktest.NewLog(t, secrets...)
+	ts.Config = HTTPServer(e.srv, time.Second, logger)
+	ts.Start()
+	defer ts.Close()
+
+	q := url.Values{"k": {urlToken}, "title": {strings.Repeat("中", 85)}, "subtitle": {strings.Repeat("中", 85)},
+		"body": {strings.Repeat("中", 1024)}} // each field at its UTF-8 byte limit, percent-encoded
+	resp, err := http.Get(ts.URL + "/push/bob?" + q.Encode())
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("largest url push: %v %v", resp, err)
+	}
+	resp.Body.Close()
+
+	r, _ := http.NewRequest("GET", ts.URL+"/healthz", nil)
+	// net/http allows a few KiB over MaxHeaderBytes, more on a reused
+	// connection, so test well above the limit.
+	r.Header.Set("X-Filler", strings.Repeat("x", 200<<10))
+	resp, err = http.DefaultClient.Do(r)
+	if err != nil || resp.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
+		t.Fatalf("oversized header: %v %v", resp, err)
+	}
+	resp.Body.Close()
 }

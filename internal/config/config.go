@@ -79,6 +79,7 @@ var (
 	keyPattern  = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`) // URL path safe, no escaping
 
 	unknownField = regexp.MustCompile(`^line (\d+): field (\S+) not found`)
+	configKey    = regexp.MustCompile(`^[a-z_]{1,32}$`) // what a mistyped config key looks like
 	lineNumber   = regexp.MustCompile(`line (\d+)`)
 )
 
@@ -129,7 +130,7 @@ func Load(r io.Reader) (*Config, error) {
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(f.Audiences)) {
-		item := "audiences." + name
+		item := "audiences." + shown(name)
 		if !namePattern.MatchString(name) {
 			fail(item, "name may contain only a-z, 0-9 and -")
 		}
@@ -149,7 +150,7 @@ func Load(r io.Reader) (*Config, error) {
 	var principals []access.Principal
 	var notify [][]string // per entry of c.Heartbeats
 	for _, name := range slices.Sorted(maps.Keys(f.Principals)) {
-		p, item := f.Principals[name], "principals."+name
+		p, item := f.Principals[name], "principals."+shown(name)
 		if !namePattern.MatchString(name) {
 			fail(item, "name may contain only a-z, 0-9 and -")
 		}
@@ -224,8 +225,10 @@ func yamlError(err error) error {
 	if errors.As(err, &te) {
 		var errs []error
 		for _, e := range te.Errors {
-			if m := unknownField.FindStringSubmatch(e); m != nil {
+			if m := unknownField.FindStringSubmatch(e); m != nil && configKey.MatchString(m[2]) {
 				errs = append(errs, fmt.Errorf("line %s: unknown key %q", m[1], m[2]))
+			} else if m != nil {
+				errs = append(errs, fmt.Errorf("line %s: unknown key", m[1])) // may be a misplaced secret
 			} else if m := lineNumber.FindStringSubmatch(e); m != nil {
 				errs = append(errs, fmt.Errorf("line %s: invalid value", m[1]))
 			} else {
@@ -238,4 +241,14 @@ func yamlError(err error) error {
 		return fmt.Errorf("line %s: invalid YAML", m[1])
 	}
 	return errors.New("invalid YAML")
+}
+
+// shown returns name for error messages if it is a valid name. An invalid
+// name may be a misplaced secret, such as a device key pasted as an audience
+// name, so it is never printed.
+func shown(name string) string {
+	if namePattern.MatchString(name) {
+		return name
+	}
+	return "<invalid name>"
 }

@@ -54,7 +54,8 @@ Bark app ──┘
 - Since v0.2, bark-gate is the only way into bark-server. Senders use the push
   and heartbeat endpoints (§4); the Bark app registers devices through the App
   channel (§16). The reverse proxy routes only to bark-gate, and bark-server
-  listens on loopback only, with or without a `url_prefix`.
+  listens on loopback only, or on a Docker network without published ports.
+  Keeping a random `url_prefix` is still recommended as a second layer.
 
 ## 3. Concepts
 
@@ -298,6 +299,11 @@ One YAML file, rendered by an external config generator. bark-gate itself never
 generates, rotates, or stores any secret; it only reads this file.
 
 - The file contains secrets; the docs must state its mode should be 0600.
+  bark-gate warns, without failing, at startup and in `-check` when the file
+  is readable by group or others.
+- Error messages never print a name or key that fails validation, since it may
+  be a misplaced secret (a device key pasted as an audience name, a token
+  indented as a key).
 - Config changes require a process restart; v1 has no hot reload.
 
 ```yaml
@@ -388,7 +394,9 @@ item and the key, but never prints a secret value.
 - Authentication and ACL failures have responses and timing as identical as
   possible; see the 404 rule in §4.
 - Set server timeouts: `ReadHeaderTimeout`, `ReadTimeout`, `WriteTimeout`,
-  `IdleTimeout`.
+  `IdleTimeout`. Cap the request line and headers at 64 KiB (the largest
+  legitimate request, a url-mode GET push, needs about 11 KiB).
+- Every response carries `X-Content-Type-Options: nosniff`.
 - Request bodies have a limit; see §4.
 - Do not trust `X-Forwarded-For`. bark-gate makes no decision by IP; source IP
   restrictions belong to the reverse proxy in front.
@@ -544,6 +552,11 @@ item and the key, but never prints a secret value.
     token `deleted`. bark-gate cannot tell this apart from the phone's own
     re-registration, which the app sends on every launch, and does not try.
   - Rate limits and heartbeat state are per process.
+  - A leaked heartbeat token lets its holder keep a dead host "alive", so no
+    loss alert is sent.
+  - A holder of `app.key` can use up `app.rate` and block registrations.
+  - Docker's published ports bypass host firewalls; bark-server's port must
+    not be published.
 - `README.md` for the App channel (§16):
   - the server address to enter in the Bark app;
   - migration that keeps existing device keys (§16);
@@ -630,8 +643,8 @@ GET /app/<app_key>/register?<query>
 Device keys stay the same as long as bark-server's database is kept, so
 bark-gate's audiences need no change and pushes continue during the switch.
 
-1. Add `app` to the bark-gate config, set `upstream.prefix` to bark-server's
-   current `url_prefix` (or remove both), and restart bark-gate.
+1. Add `app` to the bark-gate config, keep `upstream.prefix` equal to
+   bark-server's current `url_prefix`, and restart bark-gate.
 2. Switch the reverse proxy: route `/app/` to bark-gate, and remove every route
    to bark-server.
 3. Only then, on each phone: add the new server

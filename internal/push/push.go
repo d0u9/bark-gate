@@ -41,12 +41,13 @@ var setKeys = map[string]bool{"level": true, "group": true, "sound": true, "icon
 var levels = map[string]bool{"active": true, "timeSensitive": true, "passive": true, "critical": true}
 
 // NewSet validates forced fields. Only a policy sets fields, so "critical"
-// is a valid level here. Errors name the key, never the value.
+// is a valid level here. Errors never quote a value or an unknown key, which
+// may be a misplaced secret.
 func NewSet(fields map[string]string) (Set, error) {
 	s := Set{}
 	for k, v := range fields {
 		if !setKeys[k] {
-			return nil, fmt.Errorf("%s: not an allowed set key", k)
+			return nil, errors.New("only level, group, sound, icon and url may be set")
 		}
 		if k == "level" && !levels[v] {
 			return nil, errors.New("level: not a valid level")

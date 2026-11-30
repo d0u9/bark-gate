@@ -26,6 +26,11 @@ import (
 // maxBody is the request body limit (spec §4).
 const maxBody = 16 << 10
 
+// maxHeader caps the request line and headers. The largest legitimate
+// request, a url-mode GET push with a full body, needs about 11 KiB; the
+// default of 1 MiB would let unauthenticated clients send megabyte tokens.
+const maxHeader = 64 << 10
+
 // Options are a Server's dependencies.
 type Options struct {
 	Directory *access.Directory
@@ -64,9 +69,9 @@ func New(o Options) *Server {
 	return s
 }
 
-// HTTPServer wraps h with the timeouts spec §9 requires. Writes may last as
-// long as one upstream request plus a margin. net/http's own errors go to
-// logger, so every log line stays JSON.
+// HTTPServer wraps h with the timeouts and header limit spec §9 requires.
+// Writes may last as long as one upstream request plus a margin. net/http's
+// own errors go to logger, so every log line stays JSON.
 func HTTPServer(h http.Handler, upstreamTimeout time.Duration, logger *slog.Logger) *http.Server {
 	return &http.Server{
 		Handler:           h,
@@ -75,6 +80,7 @@ func HTTPServer(h http.Handler, upstreamTimeout time.Duration, logger *slog.Logg
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      upstreamTimeout + 10*time.Second,
 		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    maxHeader,
 	}
 }
 
@@ -119,6 +125,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
 	if rep.contentType != "" {
 		h.Set("Content-Type", rep.contentType)
 	} else {

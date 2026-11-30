@@ -17,6 +17,8 @@ each requirement against your configuration.
    later) endpoints, bypassing bark-gate. The Bark app registers through
    bark-gate's App channel instead.
 3. **Keep bark-server on loopback** so it cannot be reached around the proxy.
+   In Docker, keep it on an internal network and never publish its port:
+   published ports bypass host firewalls.
 4. **Forward paths unchanged.** Do not strip or rewrite prefixes.
 
 ### Logging
@@ -110,6 +112,11 @@ push.example.com {
 Caddy's path matcher is case-insensitive, so `/APP/...` and `/PUSH/...` also
 reach bark-gate, which answers them with 404. The `(?i)` in the filter hides
 such paths too.
+
+Caddy matches routes on the decoded path but filters the raw URI, so a
+percent-encoded path such as `/%61pp/<app_key>/ping` reaches bark-gate and is
+logged with the key. Only someone who already has the key can send it, and the
+Bark app never encodes the path; treat it as a known limitation.
 
 ## nginx
 

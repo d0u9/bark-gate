@@ -34,7 +34,10 @@ Bark app ──┘
   loopback.
 - bark-gate is the only way into bark-server: senders use pushes and
   heartbeats, the Bark app uses the [App channel](#bark-app). Bind bark-server
-  to loopback; it no longer needs a `url_prefix`.
+  to loopback, or keep it on a Docker network without published ports.
+- Keep a random `url_prefix` on bark-server and set it as `upstream.prefix`.
+  bark-gate does not need it, but if bark-server is ever exposed by mistake,
+  the prefix still has to be known to push.
 - Requires bark-server v2.1.9 or later (batch push).
 
 ### Deployment notes
@@ -44,7 +47,9 @@ Bark app ──┘
   Tailscale.
 - **Docker.** Inside a container, `127.0.0.1` is the container itself. Listen on
   the container's network address, and point `upstream.url` at bark-server's
-  container name, not `localhost`.
+  container name, not `localhost`. **Never publish bark-server's port**
+  (`-p`, `ports:`): published ports listen on every interface and bypass host
+  firewalls such as ufw, which exposes bark-server around bark-gate.
 - **One instance.** Rate limits and heartbeat state live in each process. With
   heartbeats enabled, run exactly one instance; otherwise a heartbeat reaches
   only one instance and the others report it lost.
@@ -105,8 +110,9 @@ two principals. Replacing a leaked url token leaves header tokens untouched.
 ## Configuration
 
 One YAML file. bark-gate only reads it; it never generates, rotates or stores
-secrets. The file contains secrets: set its mode to `0600`. Config changes take
-effect after a restart; there is no hot reload.
+secrets. The file contains secrets: set its mode to `0600`; bark-gate warns at
+startup and in `-check` when others can read it. Config changes take effect
+after a restart; there is no hot reload.
 
 ```yaml
 listen: 127.0.0.1:8090
@@ -154,7 +160,7 @@ principals:
 | --- | --- |
 | `listen` | Address to listen on. Use loopback or an internal address |
 | `upstream.url` | bark-server base URL |
-| `upstream.prefix` | bark-server's `url_prefix`, without slashes; leave out if bark-server has none |
+| `upstream.prefix` | bark-server's `url_prefix`, without slashes. Recommended, as a second layer; leave out only if bark-server has none |
 | `upstream.user`, `upstream.password` | Optional bark-server basic auth; both or neither. The password is a secret |
 | `upstream.timeout` | Timeout for each upstream request |
 | `app.key` | Optional. Enables the App channel; at least 22 random characters, different from every token |
@@ -346,8 +352,8 @@ If the app used to register with bark-server directly, switch without changing
 any device key. Pushes keep working throughout, because bark-gate's audiences
 keep the existing device keys and bark-server's database stays as it is.
 
-1. Add `app` to the bark-gate config. Set `upstream.prefix` to bark-server's
-   current `url_prefix`, or remove the prefix from both. Restart bark-gate.
+1. Add `app` to the bark-gate config, keep `upstream.prefix` equal to
+   bark-server's current `url_prefix`, and restart bark-gate.
 2. Change the reverse proxy: route `/app/` to bark-gate and remove every route
    to bark-server.
 3. **Only after step 2**, on each phone:
@@ -420,8 +426,10 @@ keys there.
 - **Strangers registering.** Anyone with `app.key` can register a device and
   get a device key. That device still receives nothing from bark-gate, which
   pushes only to the device keys in its audiences. `app.rate` limits how fast
-  they can fill bark-server's database. If `app.key` leaks, replace it in the
-  config and in the server address on every phone.
+  they can fill bark-server's database, but they can also use up `app.rate`
+  and block your phones' registrations meanwhile; a phone whose APNs token
+  changed then keeps its old one until it registers again. If `app.key`
+  leaks, replace it in the config and in the server address on every phone.
 - **Registration takeover.** Registering with an existing device key and a new
   device token replaces that key's binding. Anyone with `app.key` and one of
   your device keys can redirect that phone's pushes to their own device, or
@@ -431,6 +439,10 @@ keys there.
 - **Accidental url token pushes.** Link previews and browser prefetch open URLs
   on their own. A url-mode GET push link pasted into a chat app can send a push
   once. Treat url-mode push links as live triggers.
+- **Leaked heartbeat tokens.** Whoever holds a principal's heartbeat token can
+  keep sending heartbeats for it, so a dead host is never reported lost. Use
+  header tokens for heartbeats where possible, and treat a url heartbeat link
+  like a password.
 - **Leaks through the reverse proxy.** Proxy logs, CDN logs and error logs can
   record url tokens and push content. Filter them as described above, and
   prefer header tokens.
