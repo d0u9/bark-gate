@@ -192,6 +192,11 @@ and key without printing secret values:
 - tokens are present, unique and at least 22 characters;
 - `app.key`, if `app` is present, is at least 22 characters from
   `A-Z a-z 0-9 - . _ ~` and differs from every token;
+- `upstream.url` has no credentials, query or fragment, and
+  `upstream.prefix` is one path segment of `A-Z a-z 0-9 - . _ ~`;
+- no token, `app.key`, `upstream.password` or `upstream.prefix` still contains
+  `EXAMPLE`: the placeholders in this README and in `examples/` are public, so
+  `-check` and startup refuse them;
 - `via` is `header` or `url`;
 - `set` keys are allowed and `level` values are valid;
 - `heartbeat.timeout` is at least 1 minute;
@@ -384,8 +389,11 @@ tested Caddy and nginx configs are in
   included. Log every `/app/` path as a placeholder, and do not log the
   proxy's own 404s, whose paths can hold device keys. Never log
   `Authorization`.
-- Allow bodies of at least 16 KiB, set the read timeout above
+- Allow request lines and bodies of at least 16 KiB (nginx needs
+  `large_client_header_buffers 4 16k`), set the read timeout above
   `upstream.timeout`, and do not cache or retry push requests.
+- Rate-limit abusive clients at the proxy if needed: bark-gate does not
+  rate-limit failed authentication, and logs every request.
 
 ## Logging
 
@@ -460,6 +468,10 @@ go test -race ./...
 
 See [AGENTS.md](AGENTS.md) for project rules and [docs/spec.md](docs/spec.md)
 for the full v1 specification.
+
+## Security
+
+Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 ## License
 

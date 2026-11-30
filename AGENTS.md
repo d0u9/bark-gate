@@ -215,7 +215,9 @@ pass. If a change seems to require it, stop and ask the maintainer.**
    `WriteTimeout` and `IdleTimeout` are set; headers are capped at 64 KiB and
    the body at 16 KiB; no decision uses the client IP or `X-Forwarded-For`;
    every response carries `Cache-Control: no-store` and
-   `X-Content-Type-Options: nosniff`.
+   `X-Content-Type-Options: nosniff`. The only exceptions are the bodiless
+   responses net/http writes before any handler runs (400 for a malformed
+   request, 431 for oversized headers, `OPTIONS *`).
 8. **Dependencies** (§11). Only the standard library, plus `gopkg.in/yaml.v3`.
    - Guard: a test fails if `go.mod` requires any other module.
 
@@ -231,6 +233,11 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o dist/bark-gate_linux_arm64 ./c
   `darwin/arm64`. CI runs vet, race tests and all four cross-compiles.
 - Release assets are bare binaries named `bark-gate_<os>_<arch>`; tags are
   `v<version>`. Downstream tools download by this format, so never change it.
+- A `v*` tag publishes a release with write access, so the repository must
+  protect `v*` tags with a ruleset that lets only maintainers create them.
+  Actions in workflows are pinned to commit SHAs.
+- Security reports go through GitHub private vulnerability reporting; see
+  [SECURITY.md](SECURITY.md).
 
 ## Documentation and validation
 

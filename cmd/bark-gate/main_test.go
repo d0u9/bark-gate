@@ -138,8 +138,32 @@ func TestRun(t *testing.T) {
 		t.Errorf("no -config: %d", code)
 	}
 
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte(configText("http://127.0.0.1:9", "127.0.0.1:0")), 0o600); err != nil {
+	// The documentation's placeholder secrets are public: refused, naming the
+	// items but not the values.
+	dir := t.TempDir()
+	example := filepath.Join(dir, "example.yaml")
+	if err := os.WriteFile(example, []byte(configText("http://127.0.0.1:9", "127.0.0.1:0")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := run(context.Background(), []string{"-check", "-config", example}, &out, &errOut); code != 1 ||
+		!strings.Contains(errOut.String(), "principals.host-a-monitor.token: still the example value") ||
+		strings.Contains(errOut.String(), "EXAMPLETOKEN") || out.Len() != 0 {
+		t.Errorf("-check of placeholders: %d %q %q", code, out.String(), errOut.String())
+	}
+	errOut.Reset()
+	// Bounded, so a missing refusal fails here instead of serving forever.
+	refuse, cancelRefuse := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelRefuse()
+	if code := run(refuse, []string{"-config", example}, &out, &errOut); code != 1 {
+		t.Errorf("serving placeholders: exit %d", code)
+	}
+
+	// From here on, obviously fake values without the placeholder marker.
+	fake := strings.ReplaceAll(configText("http://127.0.0.1:9", "127.0.0.1:0"), "EXAMPLE", "FAKE")
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte(fake), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	out.Reset()
@@ -168,7 +192,7 @@ func TestRun(t *testing.T) {
 	if !strings.Contains(errOut.String(), `"msg":"listening"`) || !strings.Contains(errOut.String(), `"msg":"stopped"`) {
 		t.Errorf("startup and shutdown not logged: %s", errOut.String())
 	}
-	for _, s := range secrets {
+	for _, s := range append(secrets, "FAKETOKEN", "FAKEDEVICEKEY", "FAKEPREFIX", "FAKEPASSWORD") {
 		if strings.Contains(out.String()+errOut.String(), s) {
 			t.Errorf("output contains %s", s)
 		}

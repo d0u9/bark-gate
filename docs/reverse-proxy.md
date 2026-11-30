@@ -52,7 +52,9 @@ prevents. Prefer header tokens wherever the client allows it.
 
 10. **Pass `Authorization` through unchanged.** Do not add proxy basic auth on
     bark-gate paths; it uses the same header.
-11. **Allow bodies of at least 16 KiB.**
+11. **Allow request lines of at least 16 KiB and bodies of at least 16 KiB.**
+    A url-mode GET push with every field at its limit has a URL of about
+    11 KiB. nginx's default 8 KiB request-line buffer answers it with 414.
 12. **Set the proxy's read timeout above `upstream.timeout`.** Otherwise the
     proxy answers 504 while the push still succeeds, the sender retries, and
     the phone gets the push twice.
@@ -60,13 +62,17 @@ prevents. Prefer header tokens wherever the client allows it.
     terms, so caches and retry logic may treat it as safe. bark-gate sends
     `Cache-Control: no-store` on every response, but do not configure caching
     or upstream retries for these paths either.
-14. **Restrict source addresses here, if needed.** bark-gate ignores
-    `X-Forwarded-For` and makes no decision by client IP.
+14. **Restrict source addresses and rate-limit abusive clients here, if
+    needed.** bark-gate ignores `X-Forwarded-For`, makes no decision by client
+    IP, and does not rate-limit failed authentication, since tokens cannot be
+    guessed. It logs every request, so a flood of bad requests grows its log;
+    limit request rates at the proxy if that matters to you.
 
 ## Caddy
 
-Tested 2026-11-30 with Caddy v2.11.9 (`caddy:2` image): every bark-gate path
-reached bark-gate unchanged; bark-server's former routes, other paths, and
+Tested 2026-12-01 with Caddy v2.11.9 (`caddy:2` image): every bark-gate path
+reached bark-gate unchanged, including a url-mode push with every field at its
+limit (a 10.8 KB URL); bark-server's former routes, other paths, and
 `../`, `%2e%2e` and `%2f` traversal attempts returned 404 without reaching any
 backend; and with bark-gate down, neither the access log nor the error log
 contained a token, the App channel key, a device token, a device key or push
@@ -120,8 +126,9 @@ Bark app never encodes the path; treat it as a known limitation.
 
 ## nginx
 
-Tested 2026-11-30 with nginx 1.31.10 (`nginx:mainline` image), with the same
-checks and results as Caddy. The TLS lines are standard nginx configuration
+Tested 2026-12-01 with nginx 1.31.10 (`nginx:mainline` image), with the same
+checks and results as Caddy. Without `large_client_header_buffers`, the long
+push got 414. The TLS lines are standard nginx configuration
 and were not part of the test.
 
 ```nginx
@@ -138,6 +145,9 @@ server {
 	server_name push.example.com;
 	ssl_certificate     /etc/ssl/push.example.com.crt;
 	ssl_certificate_key /etc/ssl/push.example.com.key;
+
+	# The longest url-mode push has a URL of about 11 KiB; the default is 8k.
+	large_client_header_buffers 4 16k;
 
 	# Path only, no query, no headers, App channel key hidden.
 	access_log /var/log/nginx/push.example.com.log bark_gate;
@@ -162,8 +172,9 @@ whatever you configure.
 An example for another proxy is welcome if it meets every requirement above
 and states the version and date it was tested on. Test at least:
 
-- each bark-gate path, including `/app/<app_key>/ping` and
-  `/app/<app_key>/register?...`, reaches bark-gate unchanged;
+- each bark-gate path, including `/app/<app_key>/ping`,
+  `/app/<app_key>/register?...` and a url-mode push of about 11 KiB, reaches
+  bark-gate unchanged;
 - bark-server's routes (`/<prefix>/push`, `/<prefix>/register`, `/push`,
   `/register`, `/<device_key>/...`, `/mcp`) and traversal variants return 404
   without reaching any backend;

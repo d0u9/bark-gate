@@ -1,4 +1,6 @@
-# Example bark-gate configuration. All values are synthetic.
+# Example bark-gate configuration. All values are synthetic and public:
+# replace every value containing EXAMPLE with a random secret. bark-gate
+# refuses to run while any token, key, password or prefix still contains it.
 # The real file contains secrets: set its mode to 0600.
 listen: 127.0.0.1:8090
 

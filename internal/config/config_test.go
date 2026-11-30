@@ -80,8 +80,15 @@ func TestLoadExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if _, err := Load(f); err != nil {
+	c, err := Load(f)
+	if err != nil {
 		t.Fatal(err)
+	}
+	// Every secret in the example is a placeholder, so it can never be run as is.
+	want := []string{"upstream.prefix", "principals.bob-shortcut.token",
+		"principals.host-a-monitor.token", "app.key"}
+	if !reflect.DeepEqual(c.Placeholders(), want) {
+		t.Errorf("placeholders %v, want %v", c.Placeholders(), want)
 	}
 }
 
@@ -90,6 +97,13 @@ func TestLoadRejects(t *testing.T) {
 	cases := map[string]struct{ old, new, want string }{
 		"listen missing":        {"listen: 127.0.0.1:8090", "", "listen:"},
 		"url not http":          {"url: http://127.0.0.1:8081", "url: ftp://127.0.0.1", "upstream.url:"},
+		"url with credentials":  {"url: http://127.0.0.1:8081", "url: http://u:SECRETx@127.0.0.1:8081", "upstream.url:"},
+		"url with query":        {"url: http://127.0.0.1:8081", "url: http://127.0.0.1:8081/?a=b", "upstream.url:"},
+		"url with empty query":  {"url: http://127.0.0.1:8081", "url: http://127.0.0.1:8081/?", "upstream.url:"},
+		"url with fragment":     {"url: http://127.0.0.1:8081", "url: http://127.0.0.1:8081/#x", "upstream.url:"},
+		"prefix with query":     {"prefix: EXAMPLEPREFIX", "prefix: EXAMPLEPREFIX?x", "upstream.prefix:"},
+		"prefix dot dot":        {"prefix: EXAMPLEPREFIX", "prefix: ..", "upstream.prefix:"},
+		"prefix with space":     {"prefix: EXAMPLEPREFIX", `prefix: "EXAMPLE PREFIX"`, "upstream.prefix:"},
 		"prefix with slash":     {"prefix: EXAMPLEPREFIX", "prefix: /EXAMPLEPREFIX", "upstream.prefix:"},
 		"app key short":         {"key: EXAMPLEAPPKEY0000000000000000000", "key: EXAMPLEAPPKEY0", "app.key:"},
 		"app key missing":       {"key: EXAMPLEAPPKEY0000000000000000000", "rate: 1/s", "app.key:"},

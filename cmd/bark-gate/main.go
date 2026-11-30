@@ -66,6 +66,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "bark-gate: %v\n", err)
 		return 1
 	}
+	// Placeholder secrets from the docs are public: refuse them for -check and
+	// serving alike.
+	if items := cfg.Placeholders(); len(items) > 0 {
+		for _, item := range items {
+			fmt.Fprintf(stderr, "bark-gate: %s: still the example value; replace it with a random secret\n", item)
+		}
+		return 1
+	}
 	if *check {
 		if exposed {
 			fmt.Fprintln(stderr, "bark-gate: warning: "+exposedConfig)

@@ -34,7 +34,19 @@ type Config struct {
 	Rates      map[string]ratelimit.Rate // by principal; absent means no limit
 	Heartbeats []watchdog.Target
 	AppRate    ratelimit.Rate // the App channel's global rate; zero when disabled
+
+	placeholders []string // items still holding a documentation placeholder
 }
+
+// placeholderMarker is in every placeholder secret in this repository's docs
+// and examples. Those values are public, so a config using them is open to
+// anyone; real random secrets never contain it.
+const placeholderMarker = "EXAMPLE"
+
+// Placeholders lists the items whose secret still contains the placeholder
+// marker: tokens, app.key, upstream.password and upstream.prefix. bark-gate
+// refuses to run with any of them (spec §7).
+func (c *Config) Placeholders() []string { return c.placeholders }
 
 // Upstream is how to reach bark-server.
 type Upstream struct {
@@ -113,11 +125,14 @@ func Load(r io.Reader) (*Config, error) {
 	if f.Listen == "" {
 		fail("listen", "required")
 	}
-	if u, err := url.Parse(f.Upstream.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		fail("upstream.url", "must be an http or https URL")
+	if u, err := url.Parse(f.Upstream.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		// Credentials belong in user and password, where they are kept out of
+		// output; a query or fragment would swallow the paths appended to it.
+		fail("upstream.url", "must be an http or https URL without credentials, query or fragment")
 	}
-	if strings.Contains(f.Upstream.Prefix, "/") {
-		fail("upstream.prefix", "must not contain slashes")
+	if p := f.Upstream.Prefix; p != "" && (!keyPattern.MatchString(p) || p == "." || p == "..") {
+		fail("upstream.prefix", "one path segment of A-Z a-z 0-9 - . _ ~")
 	}
 	if f.Upstream.Timeout <= 0 {
 		fail("upstream.timeout", "required and positive")
@@ -147,6 +162,13 @@ func Load(r io.Reader) (*Config, error) {
 	}
 
 	c := &Config{Listen: f.Listen, Upstream: f.Upstream, Limits: f.Limits, Rates: map[string]ratelimit.Rate{}}
+	placeholder := func(item, secret string) {
+		if strings.Contains(secret, placeholderMarker) {
+			c.placeholders = append(c.placeholders, item)
+		}
+	}
+	placeholder("upstream.prefix", f.Upstream.Prefix)
+	placeholder("upstream.password", f.Upstream.Password)
 	var principals []access.Principal
 	var notify [][]string // per entry of c.Heartbeats
 	for _, name := range slices.Sorted(maps.Keys(f.Principals)) {
@@ -157,6 +179,7 @@ func Load(r io.Reader) (*Config, error) {
 		if len(p.Token) < minTokenLen {
 			fail(item+".token", "required, at least %d characters", minTokenLen)
 		}
+		placeholder(item+".token", p.Token)
 		via := map[string]access.Via{"header": access.ViaHeader, "url": access.ViaURL}[p.Via]
 		if via == 0 {
 			fail(item+".via", `must be "header" or "url"`)
@@ -192,6 +215,7 @@ func Load(r io.Reader) (*Config, error) {
 	appKey := ""
 	if f.App != nil {
 		appKey = f.App.Key
+		placeholder("app.key", appKey)
 		if len(appKey) < minTokenLen || !keyPattern.MatchString(appKey) {
 			fail("app.key", "required, at least %d characters from A-Z a-z 0-9 - . _ ~", minTokenLen)
 		}

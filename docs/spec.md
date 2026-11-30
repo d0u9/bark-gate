@@ -304,6 +304,13 @@ generates, rotates, or stores any secret; it only reads this file.
 - Error messages never print a name or key that fails validation, since it may
   be a misplaced secret (a device key pasted as an audience name, a token
   indented as a key).
+- `upstream.url` has no credentials (they belong in `upstream.user` and
+  `upstream.password`), query or fragment. `upstream.prefix` is one path
+  segment of `A-Z a-z 0-9 - . _ ~`, not `.` or `..`.
+- Placeholders: every secret in this repository's docs and examples contains
+  `EXAMPLE` and is public. bark-gate refuses to start, and `-check` fails,
+  when a token, `app.key`, `upstream.password` or `upstream.prefix` contains
+  it, naming the items but not the values.
 - Config changes require a process restart; v1 has no hot reload.
 
 ```yaml
@@ -440,8 +447,9 @@ item and the key, but never prints a secret value.
   - Do not log `Authorization` (Caddy redacts it unless `log_credentials` is
     on), and do not add proxy basic auth on bark-gate paths, which would
     collide with the Bearer header.
-  - Pass bodies up to 16 KiB, set the read timeout above `upstream.timeout`,
-    and do not cache or retry push requests.
+  - Pass request lines and bodies up to 16 KiB (a url-mode GET push with every
+    field at its limit has a URL of about 11 KiB), set the read timeout above
+    `upstream.timeout`, and do not cache or retry push requests.
   - Restrict source addresses here if needed; bark-gate ignores
     `X-Forwarded-For`.
 
