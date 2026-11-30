@@ -275,7 +275,9 @@ func (s *Server) app(r *http.Request, key, path string) reply {
 		return reply{status: http.StatusTooManyRequests}
 	}
 	status, contentType, body, err := s.Forwarder.Forward(r.Context(), path, r.URL.RawQuery)
-	if err != nil {
+	// Only final status codes pass through: WriteHeader panics outside
+	// 100-999, and a 1xx would not end the response.
+	if err != nil || status < 200 || status > 599 {
 		return reply{status: http.StatusBadGateway}
 	}
 	return reply{status: status, contentType: contentType, body: string(body)}

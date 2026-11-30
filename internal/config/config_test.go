@@ -142,6 +142,12 @@ func TestLoadRejects(t *testing.T) {
 		"secret as set key":     {"set: {group: monitor}", "set: {EXAMPLETOKENURL00000000000000000055: x}", "heartbeat.set:"},
 		"syntax":                {"via: url", "via: [SECRETx", "invalid YAML"},
 		"empty":                 {valid, "", "config is empty"},
+		"second document":       {"    via: url\n", "    via: url\n---\nlisten: SECRETx\n", "single YAML document"},
+		"prefix is a token":     {"prefix: EXAMPLEPREFIX", "prefix: EXAMPLETOKENURL00000000000000000000", "upstream.prefix:"},
+		"prefix is app key":     {"prefix: EXAMPLEPREFIX", "prefix: EXAMPLEAPPKEY0000000000000000000", "upstream.prefix:"},
+		"prefix is password":    {"prefix: EXAMPLEPREFIX", "prefix: EXAMPLEPASSWORD0000", "upstream.prefix:"},
+		"password is a token":   {"password: EXAMPLEPASSWORD0000", "password: EXAMPLETOKENHEADER0000000000000000", "upstream.password:"},
+		"password is app key":   {"password: EXAMPLEPASSWORD0000", "password: EXAMPLEAPPKEY0000000000000000000", "upstream.password:"},
 	}
 	for name, tc := range cases {
 		if !strings.Contains(valid, tc.old) {

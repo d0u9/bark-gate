@@ -3,6 +3,9 @@ name: CI
 on:
   push:
   pull_request:
+  # Weekly, so govulncheck reports vulnerabilities published after a release.
+  schedule:
+    - cron: "17 6 * * 1"
 
 # Actions are pinned to commit SHAs: the release job can write releases, and
 # a moved tag must not change what it runs.

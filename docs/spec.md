@@ -299,14 +299,19 @@ One YAML file, rendered by an external config generator. bark-gate itself never
 generates, rotates, or stores any secret; it only reads this file.
 
 - The file contains secrets; the docs must state its mode should be 0600.
-  bark-gate warns, without failing, at startup and in `-check` when the file
-  is readable by group or others.
+  bark-gate warns, without failing, at startup and in `-check` when group or
+  others can access the file.
 - Error messages never print a name or key that fails validation, since it may
   be a misplaced secret (a device key pasted as an audience name, a token
   indented as a key).
 - `upstream.url` has no credentials (they belong in `upstream.user` and
   `upstream.password`), query or fragment. `upstream.prefix` is one path
   segment of `A-Z a-z 0-9 - . _ ~`, not `.` or `..`.
+- `upstream.prefix` and `upstream.password` differ from each other, from every
+  token and from `app.key`: tokens and the app key are handed to senders and
+  phones, so a reused value would be exposed with them.
+- The file holds exactly one YAML document; a second one would be ignored
+  silently, overrides and revocations included.
 - Placeholders: every secret in this repository's docs and examples contains
   `EXAMPLE` and is public. bark-gate refuses to start, and `-check` fails,
   when a token, `app.key`, `upstream.password` or `upstream.prefix` contains
@@ -642,7 +647,7 @@ GET /app/<app_key>/register?<query>
 - **Response**: bark-server's status code, `Content-Type` and body, unchanged,
   because the app needs the device key from the body. `Cache-Control: no-store`
   is still set. The body is capped at 1 MiB. An upstream timeout, connection
-  error or an over-long body returns an empty 502.
+  error, an over-long body or a status outside 200–599 returns an empty 502.
 - This is the only place where bark-server's response reaches a client. It is
   still never logged (§9).
 

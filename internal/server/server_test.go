@@ -431,6 +431,18 @@ func TestLoggedPath(t *testing.T) {
 	}
 }
 
+// Only final status codes from bark-server pass through.
+func TestAppOddUpstreamStatus(t *testing.T) {
+	for _, status := range []int{101, 199, 600, 1000} {
+		e := newEnv(t)
+		e.forwarder.SetResponse(status, "application/json", []byte(barktest.Marker))
+		w := e.do(t, req{method: "GET", target: "/app/" + appKey + "/ping"})
+		if w.Code != 502 || w.Body.Len() != 0 {
+			t.Errorf("upstream %d: got %d %q", status, w.Code, w.Body)
+		}
+	}
+}
+
 // bark-server's response without a Content-Type passes through without one;
 // net/http must not guess.
 func TestAppNoContentType(t *testing.T) {

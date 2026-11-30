@@ -50,6 +50,9 @@ Bark app ──┘
   container name, not `localhost`. **Never publish bark-server's port**
   (`-p`, `ports:`): published ports listen on every interface and bypass host
   firewalls such as ufw, which exposes bark-server around bark-gate.
+- **Least privilege.** Run bark-gate as its own unprivileged user (for
+  example systemd's `DynamicUser=yes`), with the config owned by that user
+  and mode `0600`. bark-gate needs no root and no capabilities.
 - **One instance.** Rate limits and heartbeat state live in each process. With
   heartbeats enabled, run exactly one instance; otherwise a heartbeat reaches
   only one instance and the others report it lost.
@@ -111,8 +114,8 @@ two principals. Replacing a leaked url token leaves header tokens untouched.
 
 One YAML file. bark-gate only reads it; it never generates, rotates or stores
 secrets. The file contains secrets: set its mode to `0600`; bark-gate warns at
-startup and in `-check` when others can read it. Config changes take effect
-after a restart; there is no hot reload.
+startup and in `-check` when group or others can access it. Config changes
+take effect after a restart; there is no hot reload.
 
 ```yaml
 listen: 127.0.0.1:8090
@@ -194,6 +197,9 @@ and key without printing secret values:
   `A-Z a-z 0-9 - . _ ~` and differs from every token;
 - `upstream.url` has no credentials, query or fragment, and
   `upstream.prefix` is one path segment of `A-Z a-z 0-9 - . _ ~`;
+- `upstream.prefix` and `upstream.password` differ from each other, from every
+  token and from `app.key`;
+- the file holds a single YAML document;
 - no token, `app.key`, `upstream.password` or `upstream.prefix` still contains
   `EXAMPLE`: the placeholders in this README and in `examples/` are public, so
   `-check` and startup refuse them;

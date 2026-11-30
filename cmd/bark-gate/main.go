@@ -25,7 +25,7 @@ import (
 var version = "dev"
 
 // exposedConfig warns about a config file that others can read (spec §7).
-const exposedConfig = "the config file holds secrets but is readable by group or others; set its mode to 0600"
+const exposedConfig = "the config file holds secrets but group or others can access it; set its mode to 0600"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

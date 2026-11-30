@@ -109,6 +109,11 @@ func Load(r io.Reader) (*Config, error) {
 	if err := dec.Decode(&f); err != nil {
 		return nil, yamlError(err)
 	}
+	// A later document would be ignored silently, overrides and revocations
+	// included.
+	if dec.Decode(new(yaml.Node)) != io.EOF {
+		return nil, errors.New("config must be a single YAML document")
+	}
 	// A bare "app:" decodes to nil, like no app at all; it must not disable
 	// the channel silently.
 	var top map[string]any
@@ -212,6 +217,23 @@ func Load(r io.Reader) (*Config, error) {
 		principals = append(principals, access.Principal{Name: name, Token: p.Token, Via: via,
 			Audiences: p.Audiences, Set: set, Heartbeat: p.Heartbeat != nil})
 	}
+	// The prefix and password must not repeat a token or the app key, which
+	// are handed to senders and phones; reused, they would be exposed with
+	// them. Tokens and the app key are compared with each other in access.
+	exposed := map[string]bool{}
+	for _, p := range f.Principals {
+		exposed[p.Token] = true
+	}
+	if f.App != nil {
+		exposed[f.App.Key] = true
+	}
+	if pre := f.Upstream.Prefix; pre != "" && (exposed[pre] || pre == f.Upstream.Password) {
+		fail("upstream.prefix", "must differ from every token, app.key and upstream.password")
+	}
+	if pw := f.Upstream.Password; pw != "" && exposed[pw] {
+		fail("upstream.password", "must differ from every token and app.key")
+	}
+
 	appKey := ""
 	if f.App != nil {
 		appKey = f.App.Key

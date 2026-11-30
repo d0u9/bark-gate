@@ -176,7 +176,7 @@ func TestRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if code := run(context.Background(), []string{"-check", "-config", path}, &out, &errOut); code != 0 || !strings.Contains(errOut.String(), "readable by group or others") {
+	if code := run(context.Background(), []string{"-check", "-config", path}, &out, &errOut); code != 0 || !strings.Contains(errOut.String(), "group or others can access it") {
 		t.Errorf("-check of a 0644 config: %d %q", code, errOut.String())
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
