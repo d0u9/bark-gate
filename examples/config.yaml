@@ -4,10 +4,14 @@ listen: 127.0.0.1:8090
 
 upstream:
   url: http://127.0.0.1:8081
-  prefix: EXAMPLEPREFIX          # bark-server's url_prefix, without slashes
+  prefix: EXAMPLEPREFIX          # optional; bark-server's url_prefix, without slashes
   timeout: 10s
   # user: EXAMPLEUSER            # optional; bark-server --user / --password
   # password: EXAMPLEPASSWORD0000
+
+app:                             # optional; the App channel for the Bark app
+  key: EXAMPLEAPPKEY0000000000000000000
+  rate: 30/min                   # optional; this is the default
 
 limits:                          # optional; these are the defaults
   title: 256

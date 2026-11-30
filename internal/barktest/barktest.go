@@ -4,12 +4,14 @@ package barktest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -34,36 +36,80 @@ func Batch(w http.ResponseWriter, codes ...int) {
 }
 
 // Server is a fake bark-server. It accepts every well-formed batch push to
-// /<prefix>/push and records the request bodies.
+// [/<prefix>]/push and records the request bodies, answers GET ping, and
+// answers GET register like bark-server, recording the queries.
 type Server struct {
 	*httptest.Server
-	mu       sync.Mutex
-	requests []map[string]any
+	mu            sync.Mutex
+	requests      []map[string]any
+	registrations []url.Values
 }
 
-// NewServer starts a fake bark-server, closed when the test ends. If user is
-// not empty, requests must carry that basic auth.
+// NewServer starts a fake bark-server, closed when the test ends. prefix may
+// be empty. If user is not empty, requests must carry that basic auth.
 func NewServer(t testing.TB, prefix, user, password string) *Server {
+	root := ""
+	if prefix != "" {
+		root = "/" + prefix
+	}
 	s := &Server{}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, p, hasAuth := r.BasicAuth()
-		var raw map[string]any
-		json.NewDecoder(r.Body).Decode(&raw)
-		keys, isArray := raw["device_keys"].([]any)
-		if r.Method != http.MethodPost || r.URL.Path != "/"+prefix+"/push" || r.URL.RawQuery != "" ||
-			r.Header.Get("Content-Type") != "application/json" || hasAuth != (user != "") || u != user || p != password ||
-			!isArray {
-			t.Errorf("fake bark-server: unexpected request %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusBadRequest)
+		authOK := hasAuth == (user != "") && u == user && p == password
+		switch {
+		case authOK && r.Method == http.MethodPost && r.URL.Path == root+"/push" && r.URL.RawQuery == "" &&
+			r.Header.Get("Content-Type") == "application/json":
+			var raw map[string]any
+			json.NewDecoder(r.Body).Decode(&raw)
+			keys, isArray := raw["device_keys"].([]any)
+			if !isArray {
+				break
+			}
+			s.mu.Lock()
+			s.requests = append(s.requests, raw)
+			s.mu.Unlock()
+			Batch(w, slices.Repeat([]int{http.StatusOK}, len(keys))...)
+			return
+		case authOK && r.Method == http.MethodGet && r.URL.Path == root+"/ping":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"code":200,"message":"pong %s","timestamp":1700000000}`, Marker)
+			return
+		case authOK && r.Method == http.MethodGet && r.URL.Path == root+"/register":
+			s.register(w, r.URL.Query())
 			return
 		}
-		s.mu.Lock()
-		s.requests = append(s.requests, raw)
-		s.mu.Unlock()
-		Batch(w, slices.Repeat([]int{http.StatusOK}, len(keys))...)
+		t.Errorf("fake bark-server: unexpected request %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
 	}))
 	t.Cleanup(s.Close)
 	return s
+}
+
+// register answers like bark-server's GET /register: the token is required,
+// the key is kept if given and invented otherwise, and the response echoes
+// both.
+func (s *Server) register(w http.ResponseWriter, q url.Values) {
+	s.mu.Lock()
+	s.registrations = append(s.registrations, q)
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	token := cmp.Or(q.Get("device_token"), q.Get("devicetoken"))
+	if token == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprintf(w, `{"code":400,"message":"device token is empty %s","timestamp":1700000000}`, Marker)
+		return
+	}
+	key := cmp.Or(q.Get("device_key"), q.Get("key"), "EXAMPLEDEVICEKEYNEW")
+	data, _ := json.Marshal(map[string]any{"code": 200, "message": "success " + Marker, "timestamp": 1700000000,
+		"data": map[string]string{"key": key, "device_key": key, "device_token": token, "device_type": cmp.Or(q.Get("device_type"), "ios")}})
+	w.Write(data)
+}
+
+// Registrations returns the queries of the register requests received so far.
+func (s *Server) Registrations() []url.Values {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]url.Values(nil), s.registrations...)
 }
 
 // Requests returns the decoded bodies received so far.

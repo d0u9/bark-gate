@@ -41,7 +41,7 @@ func newEnv(t *testing.T) env {
 		{Name: "host-a-monitor", Token: hdrToken, Via: access.ViaHeader, Audiences: []string{"alice"},
 			Set: push.Set{"level": "timeSensitive", "group": "monitor"}},
 		{Name: "bob-shortcut", Token: urlToken, Via: access.ViaURL, Audiences: []string{"bob"}, Heartbeat: true},
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

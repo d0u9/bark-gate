@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	appKey   = "EXAMPLEAPPKEY0000000000000000000"
 	hdrToken = "EXAMPLETOKENHEADER0000000000000000"
 	urlToken = "EXAMPLETOKENURL00000000000000000000"
 )
@@ -23,7 +24,7 @@ func directory(t *testing.T) *Directory {
 		{Name: "host-a-monitor", Token: hdrToken, Via: ViaHeader, Audiences: []string{"alice"},
 			Set: push.Set{"group": "monitor"}, Heartbeat: true},
 		{Name: "bob-shortcut", Token: urlToken, Via: ViaURL, Audiences: []string{"bob"}},
-	})
+	}, appKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,9 +90,29 @@ func TestNewErrorsHaveNoSecrets(t *testing.T) {
 		"duplicate token":  {{Name: "a", Token: hdrToken}, {Name: "b", Token: hdrToken}},
 		"unknown audience": {{Name: "a", Token: hdrToken, Audiences: []string{"nobody"}}},
 	} {
-		_, err := New(map[string][]string{"alice": {"EXAMPLEDEVICEKEY1"}}, ps)
+		_, err := New(map[string][]string{"alice": {"EXAMPLEDEVICEKEY1"}}, ps, "")
 		if err == nil || strings.Contains(err.Error(), "EXAMPLE") {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+}
+
+func TestApp(t *testing.T) {
+	d := directory(t)
+	if !d.App(appKey) {
+		t.Error("app key rejected")
+	}
+	for _, k := range []string{"", appKey[:20], appKey + "0", hdrToken} {
+		if d.App(k) {
+			t.Errorf("%q accepted", k)
+		}
+	}
+	disabled, err := New(nil, nil, "")
+	if err != nil || disabled.App("") || disabled.App(appKey) {
+		t.Errorf("disabled channel: %v", err)
+	}
+	_, err = New(nil, []Principal{{Name: "host-a-monitor", Token: hdrToken}}, hdrToken)
+	if err == nil || strings.Contains(err.Error(), "EXAMPLE") {
+		t.Errorf("app key equal to a token: %v", err)
 	}
 }

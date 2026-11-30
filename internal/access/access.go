@@ -5,6 +5,7 @@ package access
 
 import (
 	"crypto/sha256"
+	"crypto/subtle"
 	"fmt"
 	"slices"
 
@@ -42,16 +43,19 @@ type Grant struct {
 	Keys      []string // device keys to push to; empty for heartbeats
 }
 
-// Directory holds audiences and principals. It is read-only after New.
+// Directory holds audiences, principals and the App channel key. It is
+// read-only after New.
 type Directory struct {
 	byDigest  map[[sha256.Size]byte]*Principal
 	audiences map[string][]string
+	appKey    *[sha256.Size]byte // digest of the App channel key; nil when disabled
 }
 
-// New builds a directory. It rejects duplicate tokens and references to
-// unknown audiences; errors name principals and audiences, never tokens or
-// device keys.
-func New(audiences map[string][]string, principals []Principal) (*Directory, error) {
+// New builds a directory. appKey is the App channel key, or empty to disable
+// the channel. New rejects duplicate tokens, an appKey equal to a token, and
+// references to unknown audiences; errors name principals and audiences,
+// never tokens, keys or device keys.
+func New(audiences map[string][]string, principals []Principal, appKey string) (*Directory, error) {
 	d := &Directory{byDigest: map[[sha256.Size]byte]*Principal{}, audiences: audiences}
 	for i := range principals {
 		p := &principals[i]
@@ -66,7 +70,21 @@ func New(audiences map[string][]string, principals []Principal) (*Directory, err
 		}
 		d.byDigest[digest] = p
 	}
+	if appKey != "" {
+		digest := sha256.Sum256([]byte(appKey))
+		if p, dup := d.byDigest[digest]; dup {
+			return nil, fmt.Errorf("app key is the same as the token of principal %s", p.Name)
+		}
+		d.appKey = &digest
+	}
 	return d, nil
+}
+
+// App reports whether key is the App channel key (spec §16). It compares
+// sha256 digests in constant time, and is false when the channel is disabled.
+func (d *Directory) App(key string) bool {
+	digest := sha256.Sum256([]byte(key))
+	return d.appKey != nil && subtle.ConstantTimeCompare(digest[:], d.appKey[:]) == 1
 }
 
 // authenticate finds the principal for c. The lookup is by sha256 digest,

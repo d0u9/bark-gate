@@ -1,5 +1,6 @@
-// Package upstream is the bark-server client (spec §6). It implements
-// push.Sender with bark-server's batch push endpoint.
+// Package upstream is the bark-server client. It implements push.Sender with
+// bark-server's batch push endpoint (spec §6), and forwards App channel
+// requests (spec §16).
 //
 // Errors never wrap net/http errors or quote the response: the request URL
 // contains upstream.prefix, and the response echoes device keys.
@@ -19,22 +20,27 @@ import (
 	"github.com/d0u9/bark-gate/internal/push"
 )
 
-// maxResponse caps how much of a response is read; a batch response holds
-// one short entry per device key.
+// maxResponse caps how much of a response is read. A batch response holds
+// one short entry per device key; ping and register responses are tiny.
 const maxResponse = 1 << 20
 
-// Client sends pushes to one bark-server.
+// Client talks to one bark-server.
 type Client struct {
-	endpoint       string
+	base string // upstream URL plus the prefix, if any
+
 	user, password string
 	http           *http.Client
 }
 
-// New returns a client for bark-server at baseURL with url_prefix prefix.
-// user and password enable basic auth when non-empty.
+// New returns a client for bark-server at baseURL with url_prefix prefix,
+// which may be empty. user and password enable basic auth when non-empty.
 func New(baseURL, prefix, user, password string, timeout time.Duration) *Client {
+	base := strings.TrimRight(baseURL, "/")
+	if prefix != "" {
+		base += "/" + prefix
+	}
 	return &Client{
-		endpoint: strings.TrimRight(baseURL, "/") + "/" + prefix + "/push",
+		base:     base,
 		user:     user,
 		password: password,
 		http: &http.Client{
@@ -76,21 +82,9 @@ func (c *Client) Send(ctx context.Context, deviceKeys []string, m push.Message) 
 		payload[k] = v
 	}
 	body, _ := json.Marshal(payload) // strings only; cannot fail
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	resp, err := c.do(ctx, http.MethodPost, "/push", bytes.NewReader(body))
 	if err != nil {
-		return errors.New("upstream: invalid request")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.user != "" {
-		req.SetBasicAuth(c.user, c.password)
-	}
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return errors.New("upstream: timeout")
-		}
-		return errors.New("upstream: request failed")
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -124,4 +118,50 @@ func (c *Client) Send(ctx context.Context, deviceKeys []string, m push.Message) 
 	}
 	// bark-server already delivered to the other keys.
 	return fmt.Errorf("upstream: %w", push.ErrPartial)
+}
+
+// do sends one request to bark-server at path, which is appended to the
+// upstream URL and prefix. Errors are rebuilt so they never contain the URL.
+func (c *Client) do(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	if err != nil {
+		return nil, errors.New("upstream: invalid request")
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.user != "" {
+		req.SetBasicAuth(c.user, c.password)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, errors.New("upstream: timeout")
+		}
+		return nil, errors.New("upstream: request failed")
+	}
+	return resp, nil
+}
+
+// Forward sends GET /<path>?<rawQuery> to bark-server for the App channel
+// and returns bark-server's status, Content-Type and body unchanged (spec §16). The caller decides which
+// paths may be forwarded. A body over 1 MiB is an error.
+func (c *Client) Forward(ctx context.Context, path, rawQuery string) (status int, contentType string, body []byte, err error) {
+	target := "/" + path
+	if rawQuery != "" {
+		target += "?" + rawQuery
+	}
+	resp, err := c.do(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	defer resp.Body.Close()
+	body, err = io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	if err != nil {
+		return 0, "", nil, errors.New("upstream: reading response failed")
+	}
+	if len(body) > maxResponse {
+		return 0, "", nil, errors.New("upstream: response too large")
+	}
+	return resp.StatusCode, resp.Header.Get("Content-Type"), body, nil
 }

@@ -106,10 +106,14 @@ listen: 127.0.0.1:8090
 
 upstream:
   url: http://127.0.0.1:8081
-  prefix: EXAMPLEPREFIX          # bark-server's url_prefix, without slashes
+  prefix: EXAMPLEPREFIX          # optional; bark-server's url_prefix, without slashes
   timeout: 10s
   # user: EXAMPLEUSER            # optional; bark-server --user / --password
   # password: EXAMPLEPASSWORD0000
+
+app:                             # optional; the App channel for the Bark app
+  key: EXAMPLEAPPKEY0000000000000000000
+  rate: 30/min                   # optional; this is the default
 
 limits:                          # optional; these are the defaults
   title: 256
@@ -143,9 +147,11 @@ principals:
 | --- | --- |
 | `listen` | Address to listen on. Use loopback or an internal address |
 | `upstream.url` | bark-server base URL |
-| `upstream.prefix` | bark-server's `url_prefix`, without slashes |
+| `upstream.prefix` | bark-server's `url_prefix`, without slashes; leave out if bark-server has none |
 | `upstream.user`, `upstream.password` | Optional bark-server basic auth; both or neither. The password is a secret |
 | `upstream.timeout` | Timeout for each upstream request |
+| `app.key` | Optional. Enables the App channel; at least 22 random characters, different from every token |
+| `app.rate` | Global rate limit of the App channel; default `30/min` |
 | `limits.title`, `limits.subtitle`, `limits.body` | Maximum field sizes in UTF-8 bytes |
 | `audiences.<name>` | Device keys of one audience; must not be empty |
 | `principals.<name>.token` | The principal's token; at least 22 characters, unique |
@@ -171,6 +177,7 @@ and key without printing secret values:
 - audience and principal names match `[a-z0-9-]`;
 - audiences are not empty; every referenced audience exists;
 - tokens are present, unique and at least 22 characters;
+- `app.key`, if set, is at least 22 characters and differs from every token;
 - `via` is `header` or `url`;
 - `set` keys are allowed and `level` values are valid;
 - `heartbeat.timeout` is at least 1 minute;

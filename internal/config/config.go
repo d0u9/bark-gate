@@ -5,6 +5,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -31,11 +32,12 @@ type Config struct {
 	Directory  *access.Directory
 	Rates      map[string]ratelimit.Rate // by principal; absent means no limit
 	Heartbeats []watchdog.Target
+	AppRate    ratelimit.Rate // the App channel's global rate; zero when disabled
 }
 
 // Upstream is how to reach bark-server.
 type Upstream struct {
-	URL, Prefix    string
+	URL, Prefix    string // Prefix is empty when bark-server has no url_prefix
 	User, Password string // both empty when bark-server has no basic auth
 	Timeout        time.Duration
 }
@@ -47,7 +49,14 @@ type file struct {
 	Limits     push.Limits
 	Audiences  map[string][]string
 	Principals map[string]principal
+	App        *struct {
+		Key  string
+		Rate string
+	}
 }
+
+// defaultAppRate applies when app.rate is not set (spec §7).
+const defaultAppRate = "30/min"
 
 type principal struct {
 	Token     string
@@ -90,8 +99,8 @@ func Load(r io.Reader) (*Config, error) {
 	if u, err := url.Parse(f.Upstream.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		fail("upstream.url", "must be an http or https URL")
 	}
-	if f.Upstream.Prefix == "" || strings.Contains(f.Upstream.Prefix, "/") {
-		fail("upstream.prefix", "required, without slashes")
+	if strings.Contains(f.Upstream.Prefix, "/") {
+		fail("upstream.prefix", "must not contain slashes")
 	}
 	if f.Upstream.Timeout <= 0 {
 		fail("upstream.timeout", "required and positive")
@@ -163,11 +172,22 @@ func Load(r io.Reader) (*Config, error) {
 		principals = append(principals, access.Principal{Name: name, Token: p.Token, Via: via,
 			Audiences: p.Audiences, Set: set, Heartbeat: p.Heartbeat != nil})
 	}
+	appKey := ""
+	if f.App != nil {
+		appKey = f.App.Key
+		if len(appKey) < minTokenLen {
+			fail("app.key", "required, at least %d characters", minTokenLen)
+		}
+		var err error
+		if c.AppRate, err = ratelimit.ParseRate(cmp.Or(f.App.Rate, defaultAppRate)); err != nil {
+			fail("app.rate", "%v", err)
+		}
+	}
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
 
-	d, err := access.New(f.Audiences, principals)
+	d, err := access.New(f.Audiences, principals, appKey)
 	if err != nil {
 		return nil, fmt.Errorf("principals: %w", err)
 	}

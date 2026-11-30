@@ -14,7 +14,7 @@ import (
 )
 
 // Secrets used in fixtures; no error may contain any of them.
-var secrets = []string{"EXAMPLETOKEN", "EXAMPLEDEVICEKEY", "EXAMPLEPREFIX", "EXAMPLEPASSWORD", "SECRET"}
+var secrets = []string{"EXAMPLETOKEN", "EXAMPLEDEVICEKEY", "EXAMPLEPREFIX", "EXAMPLEPASSWORD", "EXAMPLEAPPKEY", "SECRET"}
 
 const valid = `
 listen: 127.0.0.1:8090
@@ -25,6 +25,8 @@ upstream:
   user: EXAMPLEUSER
   password: EXAMPLEPASSWORD0000
 limits: {body: 1000}
+app:
+  key: EXAMPLEAPPKEY0000000000000000000
 audiences:
   alice: [EXAMPLEDEVICEKEY1, EXAMPLEDEVICEKEY2]
   home: [EXAMPLEDEVICEKEY2, EXAMPLEDEVICEKEY3]
@@ -89,7 +91,11 @@ func TestLoadRejects(t *testing.T) {
 		"listen missing":        {"listen: 127.0.0.1:8090", "", "listen:"},
 		"url not http":          {"url: http://127.0.0.1:8081", "url: ftp://127.0.0.1", "upstream.url:"},
 		"prefix with slash":     {"prefix: EXAMPLEPREFIX", "prefix: /EXAMPLEPREFIX", "upstream.prefix:"},
-		"prefix missing":        {"prefix: EXAMPLEPREFIX", "", "upstream.prefix:"},
+		"app key short":         {"key: EXAMPLEAPPKEY0000000000000000000", "key: EXAMPLEAPPKEY0", "app.key:"},
+		"app key missing":       {"key: EXAMPLEAPPKEY0000000000000000000", "rate: 1/s", "app.key:"},
+		"app key equals token":  {"key: EXAMPLEAPPKEY0000000000000000000", "key: EXAMPLETOKENURL00000000000000000000", "same as the token"},
+		"app rate bad":          {"key: EXAMPLEAPPKEY0000000000000000000", "key: EXAMPLEAPPKEY0000000000000000000\n  rate: 30/day", "app.rate:"},
+		"app unknown key":       {"key: EXAMPLEAPPKEY0000000000000000000", "key: EXAMPLEAPPKEY0000000000000000000\n  kye: x", `unknown key "kye"`},
 		"timeout missing":       {"timeout: 10s\n  user", "user", "upstream.timeout:"},
 		"timeout bad":           {"timeout: 10s", "timeout: SECRETx", "invalid value"},
 		"user without password": {"password: EXAMPLEPASSWORD0000", "", "upstream:"},
@@ -133,5 +139,30 @@ func TestLoadRejects(t *testing.T) {
 				t.Errorf("%s: error contains %s: %q", name, s, err)
 			}
 		}
+	}
+}
+
+func TestLoadApp(t *testing.T) {
+	c, err := Load(strings.NewReader(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AppRate != (ratelimit.Rate{N: 30, Per: time.Minute}) || !c.Directory.App("EXAMPLEAPPKEY0000000000000000000") {
+		t.Errorf("app: rate %+v", c.AppRate)
+	}
+	c, err = Load(strings.NewReader(strings.Replace(valid, "key: EXAMPLEAPPKEY0000000000000000000", "key: EXAMPLEAPPKEY0000000000000000000\n  rate: 5/s", 1)))
+	if err != nil || c.AppRate != (ratelimit.Rate{N: 5, Per: time.Second}) {
+		t.Errorf("app rate: %+v %v", c, err)
+	}
+	c, err = Load(strings.NewReader(strings.Replace(valid, "app:\n  key: EXAMPLEAPPKEY0000000000000000000\n", "", 1)))
+	if err != nil || c.AppRate != (ratelimit.Rate{}) || c.Directory.App("") {
+		t.Errorf("app disabled: %+v %v", c, err)
+	}
+}
+
+func TestLoadWithoutPrefix(t *testing.T) {
+	c, err := Load(strings.NewReader(strings.Replace(valid, "  prefix: EXAMPLEPREFIX\n", "", 1)))
+	if err != nil || c.Upstream.Prefix != "" {
+		t.Errorf("%+v %v", c, err)
 	}
 }
