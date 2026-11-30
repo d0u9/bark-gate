@@ -247,8 +247,9 @@ reveals no configuration.
 | 502 (empty) | bark-server failed, timed out, or rejected any device |
 
 Every authentication and authorization failure returns the same empty 404,
-whatever the cause: no token, both a Bearer header and `k`, a wrong token, a
-token in the wrong position, an audience that is unknown or not granted, or a
+whatever the cause: no token, both an `Authorization` header and `k`, an
+`Authorization` header that is not `Bearer`, a query string that is not
+validly encoded, a wrong token, a token in the wrong position, an audience that is unknown or not granted, or a
 principal without heartbeat permission calling `/heartbeat`. The response does
 not say which check failed. 400, 405, 413, 415 and 429 are only returned after
 authentication succeeds.
@@ -305,10 +306,13 @@ tested Caddy and nginx configs are in
 
 ## Logging
 
-bark-gate writes one JSON object per line to stderr: time, principal, audience,
-method, path without query, status and duration. It never logs tokens, `k`,
-device keys, `upstream.prefix`, `upstream.password` or push content. Failed authentication logs an
-empty principal.
+bark-gate writes one JSON object per line to stderr. Each request logs time,
+principal, audience, method, path without query, status, duration in
+nanoseconds, and the number of dropped fields. Startup, shutdown, failed
+watchdog alerts and errors from Go's HTTP server are logged the same way.
+
+It never logs tokens, `k`, device keys, `upstream.prefix`, `upstream.password`
+or push content. Failed authentication logs an empty principal.
 
 ## Security model
 
