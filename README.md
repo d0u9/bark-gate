@@ -43,6 +43,7 @@ sender ──https──> reverse proxy (TLS) ──http──> bark-gate ──
   only one instance and the others report it lost.
 - **bark-server basic auth.** If bark-server runs with `--user` and
   `--password`, set `upstream.user` and `upstream.password` to match.
+- **No proxy.** Upstream requests do not use `HTTP_PROXY` or `HTTPS_PROXY`.
 - **Batch size.** If bark-server runs with `--max-batch-push-count`, every
   audience must be within that limit, or its pushes fail with 502.
 

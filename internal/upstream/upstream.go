@@ -51,8 +51,12 @@ func New(baseURL, prefix, user, password string, timeout time.Duration) *Client 
 // TIME_WAIT sockets and stalls connects under load.
 const maxIdle = 64
 
+// transport ignores HTTP_PROXY and HTTPS_PROXY: bark-server is on the same
+// host or network, and a proxy would see the prefix, device keys and basic
+// auth password in plain HTTP.
 func transport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
 	t.MaxIdleConns = maxIdle
 	t.MaxIdleConnsPerHost = maxIdle
 	return t
