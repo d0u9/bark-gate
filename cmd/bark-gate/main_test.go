@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -24,7 +26,8 @@ const (
 	password = "EXAMPLEPASSWORD0000"
 )
 
-var secrets = []string{"EXAMPLETOKEN", "EXAMPLEDEVICEKEY", prefix, password, barktest.Marker, "SECRET"}
+var secrets = []string{"EXAMPLETOKEN", "EXAMPLEDEVICEKEY", prefix, password, barktest.Marker, "SECRET",
+	"EXAMPLEAPPKEY", "EXAMPLEDEVICETOKEN"}
 
 func configText(barkURL, listen string) string {
 	return `
@@ -73,18 +76,8 @@ func TestEndToEnd(t *testing.T) {
 	defer gate.Close()
 
 	do := func(method, target, auth, body string) int {
-		t.Helper()
-		r, _ := http.NewRequest(method, gate.URL+target, strings.NewReader(body))
-		if auth != "" {
-			r.Header.Set("Authorization", auth)
-			r.Header.Set("Content-Type", "application/json")
-		}
-		resp, err := http.DefaultClient.Do(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		return resp.StatusCode
+		code, _ := call(t, method, gate.URL+target, auth, body)
+		return code
 	}
 
 	if code := do("POST", "/push/alice", "Bearer "+hdrToken, `{"title":"t","body":"b","level":"critical"}`); code != 200 {
@@ -168,4 +161,68 @@ func TestRun(t *testing.T) {
 			t.Errorf("output contains %s", s)
 		}
 	}
+}
+
+// TestEndToEndApp registers a device through the App channel of a
+// bark-server without url_prefix, then pushes to it.
+func TestEndToEndApp(t *testing.T) {
+	const appKey = "EXAMPLEAPPKEY0000000000000000000"
+	bark := barktest.NewServer(t, "", "EXAMPLEUSER", password)
+	text := strings.Replace(configText(bark.URL, "127.0.0.1:0"), "  prefix: EXAMPLEPREFIX\n", "", 1)
+	text += "app:\n  key: " + appKey + "\n"
+	cfg, err := config.Load(strings.NewReader(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger, log := barktest.NewLog(t, secrets...)
+	handler, _ := build(cfg, logger, time.Now)
+	gate := httptest.NewServer(handler)
+	defer gate.Close()
+
+	get := func(target string) (int, string) { return call(t, "GET", gate.URL+target, "", "") }
+	if code, body := get("/app/" + appKey + "/ping"); code != 200 || !strings.Contains(body, "pong") {
+		t.Errorf("ping: %d %s", code, body)
+	}
+	code, body := get("/app/" + appKey + "/register?devicetoken=EXAMPLEDEVICETOKEN1&device_type=ios&key=EXAMPLEDEVICEKEY1")
+	if code != 200 || !strings.Contains(body, `"key":"EXAMPLEDEVICEKEY1"`) {
+		t.Errorf("register: %d %s", code, body)
+	}
+	if code, _ := get("/app/" + appKey + "/push"); code != 404 {
+		t.Errorf("push through the App channel: %d", code)
+	}
+	if code, _ := get("/app/EXAMPLEAPPKEYWRONG00000000000000/ping"); code != 404 {
+		t.Errorf("wrong key: %d", code)
+	}
+
+	if code, _ := call(t, "POST", gate.URL+"/push/alice", "Bearer "+hdrToken, `{"body":"b"}`); code != 200 {
+		t.Fatalf("push: %d", code)
+	}
+
+	want := url.Values{"devicetoken": {"EXAMPLEDEVICETOKEN1"}, "device_type": {"ios"}, "key": {"EXAMPLEDEVICEKEY1"}}
+	if got := bark.Registrations(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Errorf("registrations %v", got)
+	}
+	if len(bark.Requests()) != 1 {
+		t.Errorf("pushes %v", bark.Requests())
+	}
+	if n := len(log.Lines(t)); n != 5 {
+		t.Errorf("%d log lines, want 5", n)
+	}
+}
+
+// call sends one request; auth, when set, also marks the body as JSON.
+func call(t *testing.T, method, target, auth, body string) (int, string) {
+	t.Helper()
+	r, _ := http.NewRequest(method, target, strings.NewReader(body))
+	if auth != "" {
+		r.Header.Set("Authorization", auth)
+		r.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(data)
 }

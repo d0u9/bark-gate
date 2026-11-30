@@ -24,12 +24,15 @@ const (
 )
 
 // secrets must never appear in a log line or a response.
-var secrets = []string{"EXAMPLETOKEN", "EXAMPLEDEVICEKEY", "EXAMPLEPREFIX", "SECRET"}
+var secrets = []string{"EXAMPLETOKEN", "EXAMPLEDEVICEKEY", "EXAMPLEPREFIX", "EXAMPLEAPPKEY", "SECRET"}
+
+const appKey = "EXAMPLEAPPKEY0000000000000000000"
 
 type env struct {
-	srv    *Server
-	sender *barktest.Sender
-	log    *barktest.Log
+	srv       *Server
+	sender    *barktest.Sender
+	forwarder *barktest.Forwarder
+	log       *barktest.Log
 }
 
 func newEnv(t *testing.T) env {
@@ -41,7 +44,7 @@ func newEnv(t *testing.T) env {
 		{Name: "host-a-monitor", Token: hdrToken, Via: access.ViaHeader, Audiences: []string{"alice"},
 			Set: push.Set{"level": "timeSensitive", "group": "monitor"}},
 		{Name: "bob-shortcut", Token: urlToken, Via: access.ViaURL, Audiences: []string{"bob"}, Heartbeat: true},
-	}, "")
+	}, appKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,10 +54,12 @@ func newEnv(t *testing.T) env {
 	// bob-shortcut's grace period has already run out at now.
 	wd := watchdog.New([]watchdog.Target{{Principal: "bob-shortcut", Timeout: 10 * time.Minute,
 		Keys: []string{"EXAMPLEDEVICEKEY3"}}}, sender, now.Add(-20*time.Minute))
+	forwarder := &barktest.Forwarder{}
 	srv := New(Options{Directory: dir, Limits: push.DefaultLimits, Sender: sender, Logger: logger, Watchdog: wd,
-		Rates: map[string]ratelimit.Rate{"bob-shortcut": {N: 2, Per: time.Minute}},
-		Now:   func() time.Time { return now }})
-	return env{srv, sender, capture}
+		Rates:     map[string]ratelimit.Rate{"bob-shortcut": {N: 2, Per: time.Minute}},
+		Forwarder: forwarder, AppRate: ratelimit.Rate{N: 2, Per: time.Minute},
+		Now: func() time.Time { return now }})
+	return env{srv, sender, forwarder, capture}
 }
 
 // last returns the most recent send, or the zero value.
@@ -124,6 +129,28 @@ func TestDenialsAreIdentical(t *testing.T) {
 		"unclean path":            {method: "POST", target: "/push/../push/alice", contentType: json_, body: `{"body":"b"}`},
 		"unauth over-long body":   {method: "POST", target: "/push/alice", contentType: json_, body: strings.Repeat("x", maxBody+1)},
 		"unauth wrong type":       {method: "POST", target: "/push/alice", contentType: "text/plain", body: "x"},
+		"heartbeat no credential": {method: "POST", target: "/heartbeat"},
+		"heartbeat not allowed":   {method: "POST", target: "/heartbeat", auth: bearer},
+		"heartbeat wrong via":     {method: "POST", target: "/heartbeat", auth: "Bearer " + urlToken},
+		"heartbeat both":          {method: "GET", target: "/heartbeat?k=" + urlToken, auth: bearer},
+		"heartbeat subpath":       {method: "GET", target: "/heartbeat/x?k=" + urlToken},
+		"app wrong key":           {method: "GET", target: "/app/EXAMPLEAPPKEYWRONG00000000000000/ping"},
+		"app wrong key register":  {method: "GET", target: "/app/EXAMPLEAPPKEYWRONG00000000000000/register?devicetoken=SECRET"},
+		"app wrong key push":      {method: "POST", target: "/app/EXAMPLEAPPKEYWRONG00000000000000/push", contentType: json_, body: `{"body":"b"}`},
+		"app no key":              {method: "GET", target: "/app/"},
+		"app no path":             {method: "GET", target: "/app/" + appKey},
+		"app empty path":          {method: "GET", target: "/app/" + appKey + "/"},
+		"app push":                {method: "POST", target: "/app/" + appKey + "/push", contentType: json_, body: `{"device_key":"EXAMPLEDEVICEKEY1","body":"b"}`},
+		"app device key route":    {method: "GET", target: "/app/" + appKey + "/EXAMPLEDEVICEKEY1/title/body"},
+		"app register check":      {method: "GET", target: "/app/" + appKey + "/register/EXAMPLEDEVICEKEY1"},
+		"app healthz":             {method: "GET", target: "/app/" + appKey + "/healthz"},
+		"app info":                {method: "GET", target: "/app/" + appKey + "/info"},
+		"app mcp":                 {method: "POST", target: "/app/" + appKey + "/mcp"},
+		"app ping slash":          {method: "GET", target: "/app/" + appKey + "/ping/"},
+		"app double slash":        {method: "GET", target: "/app/" + appKey + "//ping"},
+		"app POST register":       {method: "POST", target: "/app/" + appKey + "/register?devicetoken=SECRET"},
+		"app HEAD ping":           {method: "HEAD", target: "/app/" + appKey + "/ping"},
+		"app key in query":        {method: "GET", target: "/app/ping?k=" + appKey},
 	}
 	for name, q := range cases {
 		w := e.do(t, q)
@@ -133,6 +160,9 @@ func TestDenialsAreIdentical(t *testing.T) {
 	}
 	if e.last().Keys != nil {
 		t.Error("a denied request reached the sender")
+	}
+	if calls := e.forwarder.Calls(); calls != nil {
+		t.Errorf("a denied request was forwarded: %v", calls)
 	}
 }
 
@@ -311,6 +341,77 @@ func TestMilliseconds(t *testing.T) {
 	} {
 		if got := milliseconds(d); got != want {
 			t.Errorf("%v: got %v, want %v", d, got, want)
+		}
+	}
+}
+
+func TestApp(t *testing.T) {
+	e := newEnv(t)
+	for _, target := range []string{"/app/" + appKey + "/ping", "/app/" + appKey + "/register?devicetoken=SECRETTOKEN&key=EXAMPLEDEVICEKEY1&device_type=ios"} {
+		w := e.do(t, req{method: "GET", target: target})
+		if w.Code != 200 || w.Header().Get("Content-Type") != "application/json" ||
+			w.Body.String() != `{"code":200,"message":"`+barktest.Marker+`"}` {
+			t.Errorf("%s: got %d %v %q", target, w.Code, w.Header(), w.Body)
+		}
+	}
+	want := []string{"ping?", "register?devicetoken=SECRETTOKEN&key=EXAMPLEDEVICEKEY1&device_type=ios"}
+	if got := e.forwarder.Calls(); !reflect.DeepEqual(got, want) {
+		t.Errorf("forwarded %q", got)
+	}
+	if w := e.do(t, req{method: "GET", target: "/app/" + appKey + "/ping"}); w.Code != 429 || w.Body.Len() != 0 {
+		t.Errorf("over app.rate: %d %q", w.Code, w.Body)
+	}
+	lines := e.log.Lines(t)
+	for i, want := range []string{"/app/<redacted>/ping", "/app/<redacted>/register", "/app/<redacted>/ping"} {
+		if l := lines[i]; l["path"] != want || l["principal"] != "" {
+			t.Errorf("log line %d: %v", i, l)
+		}
+	}
+	if strings.Contains(e.log.String(), barktest.Marker) {
+		t.Error("upstream response logged")
+	}
+}
+
+func TestAppUpstreamFailure(t *testing.T) {
+	e := newEnv(t)
+	e.forwarder.SetErr(errors.New("upstream: SECRET"))
+	w := e.do(t, req{method: "GET", target: "/app/" + appKey + "/ping"})
+	if w.Code != 502 || w.Body.Len() != 0 || w.Header().Get("Content-Type") != "" {
+		t.Errorf("got %d %v %q", w.Code, w.Header(), w.Body)
+	}
+}
+
+func TestAppDisabled(t *testing.T) {
+	e := newEnv(t)
+	ref := e.do(t, req{method: "GET", target: "/nothing-here"})
+	disabled, err := access.New(nil, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.Directory = disabled
+	for _, target := range []string{"/app//ping", "/app/" + appKey + "/ping"} {
+		w := e.do(t, req{method: "GET", target: target})
+		if w.Code != ref.Code || w.Body.Len() != 0 || !reflect.DeepEqual(w.Header(), ref.Header()) {
+			t.Errorf("%s: got %d %v", target, w.Code, w.Header())
+		}
+	}
+	if e.forwarder.Calls() != nil {
+		t.Error("disabled channel forwarded")
+	}
+}
+
+func TestLogPath(t *testing.T) {
+	for in, want := range map[string]string{
+		"/push/alice":                  "/push/alice",
+		"/app/" + appKey + "/register": "/app/<redacted>/register",
+		"/app/" + appKey:               "/app/<redacted>/<redacted>",
+		"/app/":                        "/app/<redacted>/<redacted>",
+		"/app/x/ping":                  "/app/<redacted>/ping",
+		"/app/x/ping/extra":            "/app/<redacted>/<redacted>",
+		"/app/x/EXAMPLEDEVICEKEY1/t/b": "/app/<redacted>/<redacted>",
+	} {
+		if got := logPath(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
 		}
 	}
 }

@@ -1,5 +1,6 @@
 // Package barktest provides test doubles: a fake bark-server, a recording
-// push.Sender and a logger that fails tests on leaked secrets. Only test files may import it.
+// push.Sender, a fake App channel forwarder and a logger that fails tests on
+// leaked secrets. Only test files may import it.
 package barktest
 
 import (
@@ -202,4 +203,38 @@ func (l *Log) Lines(t testing.TB) []map[string]any {
 		out = append(out, m)
 	}
 	return out
+}
+
+// Forwarder stands in for the App channel upstream (server.Forwarder). It
+// records each forwarded path and query and answers 200 with a JSON body
+// carrying Marker, as bark-server's ping does. After SetErr with a non-nil
+// error it fails with it.
+type Forwarder struct {
+	mu    sync.Mutex
+	err   error
+	calls []string
+}
+
+func (f *Forwarder) Forward(_ context.Context, path, rawQuery string) (int, string, []byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, path+"?"+rawQuery)
+	if f.err != nil {
+		return 0, "", nil, f.err
+	}
+	return http.StatusOK, "application/json", []byte(`{"code":200,"message":"` + Marker + `"}`), nil
+}
+
+// SetErr sets the error later forwards fail with; nil makes them succeed.
+func (f *Forwarder) SetErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
+
+// Calls returns every forwarded "path?query".
+func (f *Forwarder) Calls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.calls...)
 }

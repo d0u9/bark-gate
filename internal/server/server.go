@@ -5,6 +5,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -32,8 +33,16 @@ type Options struct {
 	Sender    push.Sender
 	Rates     map[string]ratelimit.Rate // by principal; absent means no limit
 	Watchdog  *watchdog.Watchdog
+	Forwarder Forwarder      // App channel upstream (spec §16)
+	AppRate   ratelimit.Rate // App channel global rate; unused while it is disabled
 	Logger    *slog.Logger
 	Now       func() time.Time
+}
+
+// Forwarder sends an App channel request to bark-server and returns its
+// response unchanged. upstream.Client implements it.
+type Forwarder interface {
+	Forward(ctx context.Context, path, rawQuery string) (status int, contentType string, body []byte, err error)
 }
 
 // Server handles HTTP requests. Create it with New.
@@ -41,11 +50,13 @@ type Server struct {
 	Options
 	// Pushes and heartbeats have separate buckets at the same rate (spec §8).
 	pushBuckets, beatBuckets map[string]*ratelimit.Bucket
+	appBucket                *ratelimit.Bucket
 }
 
 // New returns a Server.
 func New(o Options) *Server {
-	s := &Server{Options: o, pushBuckets: map[string]*ratelimit.Bucket{}, beatBuckets: map[string]*ratelimit.Bucket{}}
+	s := &Server{Options: o, pushBuckets: map[string]*ratelimit.Bucket{}, beatBuckets: map[string]*ratelimit.Bucket{},
+		appBucket: ratelimit.NewBucket(o.AppRate)}
 	for name, r := range o.Rates {
 		s.pushBuckets[name] = ratelimit.NewBucket(r)
 		s.beatBuckets[name] = ratelimit.NewBucket(r)
@@ -91,6 +102,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rep = s.heartbeat(r)
 	case strings.HasPrefix(path, "/push/"):
 		rep = s.push(r, strings.TrimPrefix(path, "/push/"))
+	case strings.HasPrefix(path, "/app/"):
+		rep = s.app(r, strings.TrimPrefix(path, "/app/"))
 	default:
 		rep = denied
 	}
@@ -105,7 +118,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Path only: the query can hold the token and push content.
 	s.Logger.Info("request", "principal", rep.principal, "audience", rep.audience,
-		"method", r.Method, "path", r.URL.Path, "status", rep.status,
+		"method", r.Method, "path", logPath(r.URL.Path), "status", rep.status,
 		"duration_ms", milliseconds(s.Now().Sub(start)), "dropped", rep.dropped)
 }
 
@@ -223,4 +236,45 @@ func decode(r *http.Request, query url.Values) (map[string]any, int) {
 // a millisecond, so whole numbers would all read 0.
 func milliseconds(d time.Duration) float64 {
 	return math.Round(float64(d)/float64(time.Millisecond)*100) / 100
+}
+
+// logPath hides the key in App channel paths (spec §9): the path itself
+// carries it, right or wrong. The rest is kept only if allowlisted; other
+// paths can hold device keys, as the app's own test push does.
+func logPath(path string) string {
+	rest, ok := strings.CutPrefix(path, "/app/")
+	if !ok {
+		return path
+	}
+	_, after, _ := strings.Cut(rest, "/")
+	if !appAllowed(after) {
+		after = "<redacted>"
+	}
+	return "/app/<redacted>/" + after
+}
+
+// appAllowed reports whether path is on the App channel allowlist (spec §16).
+func appAllowed(path string) bool {
+	return path == "ping" || path == "register"
+}
+
+// app handles /app/<app_key>/<path> (spec §16): the key, then the allowlist,
+// then the global rate, then forwarding with bark-server's response passed
+// through unchanged.
+func (s *Server) app(r *http.Request, rest string) reply {
+	key, path, _ := strings.Cut(rest, "/")
+	if !s.Directory.App(key) {
+		return denied
+	}
+	if r.Method != http.MethodGet || !appAllowed(path) {
+		return denied
+	}
+	if !s.appBucket.Allow(s.Now()) {
+		return reply{status: http.StatusTooManyRequests}
+	}
+	status, contentType, body, err := s.Forwarder.Forward(r.Context(), path, r.URL.RawQuery)
+	if err != nil {
+		return reply{status: http.StatusBadGateway}
+	}
+	return reply{status: status, contentType: contentType, body: string(body)}
 }

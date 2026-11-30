@@ -398,9 +398,11 @@ item and the key, but never prints a secret value.
     content.
   - On authentication failure the principal name is empty, and the attempted
     token is not recorded.
-  - App channel requests (§16) log the path as `/app/<redacted>/<path>`. Never
-    record `app.key`, the query (it holds `devicetoken` and `key`), or any part
-    of bark-server's response.
+  - App channel requests (§16) log the path as `/app/<redacted>/ping` or
+    `/app/<redacted>/register`, and every other App channel path as
+    `/app/<redacted>/<redacted>`: such paths can hold device keys, as the
+    app's own test push does. Never record `app.key`, the query (it holds
+    `devicetoken` and `key`), or any part of bark-server's response.
 - **Reverse proxy requirements.** bark-gate works behind any reverse proxy. The
   docs state product-neutral requirements, and give tested examples (Caddy and
   nginx at minimum) in `docs/reverse-proxy.md`, each with the version it was

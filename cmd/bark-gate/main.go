@@ -113,6 +113,8 @@ func build(cfg *config.Config, logger *slog.Logger, now func() time.Time) (*serv
 		Sender:    sender,
 		Rates:     cfg.Rates,
 		Watchdog:  wd,
+		Forwarder: sender,
+		AppRate:   cfg.AppRate,
 		Logger:    logger,
 		Now:       now,
 	}), wd
