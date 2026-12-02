@@ -193,3 +193,55 @@ func TestLoadWithoutPrefix(t *testing.T) {
 		t.Errorf("%+v %v", c, err)
 	}
 }
+
+// TestLoadErrorOrder locks the order of reported problems: every rule that
+// fails is listed, in a fixed order.
+func TestLoadErrorOrder(t *testing.T) {
+	bad := `
+upstream:
+  url: ftp://192.0.2.1
+  prefix: ".."
+  user: EXAMPLEUSER
+limits: {body: 0}
+app:
+  rate: 30/day
+audiences:
+  Alice: [EXAMPLEDEVICEKEY1]
+  home: []
+principals:
+  a_b:
+    via: query
+    audiences: [nobody]
+    set: {title: x}
+    rate: 1/day
+    heartbeat:
+      timeout: 1s
+      set: {title: x}
+`
+	_, err := Load(strings.NewReader(bad))
+	if err == nil {
+		t.Fatal("accepted")
+	}
+	want := `listen: required
+upstream.url: must be an http or https URL without credentials, query or fragment
+upstream.prefix: one path segment of A-Z a-z 0-9 - . _ ~
+upstream.timeout: required and positive
+upstream: user and password must be set together
+limits: values must be positive integers
+audiences.<invalid name>: name may contain only a-z, 0-9 and -
+audiences.home: must list device keys, none empty
+principals.<invalid name>: name may contain only a-z, 0-9 and -
+principals.<invalid name>.token: required, at least 22 characters
+principals.<invalid name>.via: must be "header" or "url"
+principals.<invalid name>.audiences: references an unknown audience
+principals.<invalid name>.set: only level, group, sound, icon and url may be set
+principals.<invalid name>.rate: rate must look like "30/min" or "5/s"
+principals.<invalid name>.heartbeat.timeout: must be at least 1m
+principals.<invalid name>.heartbeat.notify: required
+principals.<invalid name>.heartbeat.set: only level, group, sound, icon and url may be set
+app.key: required, at least 22 characters from A-Z a-z 0-9 - . _ ~
+app.rate: rate must look like "30/min" or "5/s"`
+	if got := err.Error(); got != want {
+		t.Errorf("error:\n%s\nwant:\n%s", got, want)
+	}
+}
