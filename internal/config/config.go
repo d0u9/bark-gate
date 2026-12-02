@@ -99,20 +99,50 @@ const minTokenLen = 22
 
 // Load reads and validates a configuration. The error lists every problem.
 func Load(r io.Reader) (*Config, error) {
+	f, err := decode(r)
+	if err != nil {
+		return nil, err
+	}
+	l := &loader{f: f, c: &Config{Listen: f.Listen, Upstream: f.Upstream, Limits: f.Limits, Rates: map[string]ratelimit.Rate{}}}
+	l.checkTop()
+	l.checkAudienceNames()
+	l.placeholder("upstream.prefix", f.Upstream.Prefix)
+	l.placeholder("upstream.password", f.Upstream.Password)
+	for _, name := range slices.Sorted(maps.Keys(f.Principals)) {
+		l.addPrincipal(name)
+	}
+	l.checkSecretReuse()
+	appKey := l.loadApp()
+	if len(l.errs) > 0 {
+		return nil, errors.Join(l.errs...)
+	}
+	d, err := access.New(f.Audiences, l.principals, appKey)
+	if err != nil {
+		return nil, err // names principals or the app key, never a secret
+	}
+	l.c.Directory = d
+	for i := range l.c.Heartbeats {
+		l.c.Heartbeats[i].Keys = d.Keys(l.notify[i]...)
+	}
+	return l.c, nil
+}
+
+// decode parses the YAML strictly into the file format.
+func decode(r io.Reader) (file, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
-		return nil, errors.New("reading config failed")
+		return file{}, errors.New("reading config failed")
 	}
 	f := file{Limits: push.DefaultLimits}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&f); err != nil {
-		return nil, yamlError(err)
+		return file{}, yamlError(err)
 	}
 	// A later document would be ignored silently, overrides and revocations
 	// included.
 	if dec.Decode(new(yaml.Node)) != io.EOF {
-		return nil, errors.New("config must be a single YAML document")
+		return file{}, errors.New("config must be a single YAML document")
 	}
 	// A bare "app:" decodes to nil, like no app at all; it must not disable
 	// the channel silently.
@@ -121,144 +151,160 @@ func Load(r io.Reader) (*Config, error) {
 	if _, present := top["app"]; present && f.App == nil {
 		f.App = &appSection{}
 	}
+	return f, nil
+}
 
-	var errs []error
-	fail := func(item, format string, args ...any) {
-		errs = append(errs, fmt.Errorf("%s: "+format, append([]any{item}, args...)...))
+// loader validates a decoded file and builds the Config, collecting every
+// problem instead of stopping at the first.
+type loader struct {
+	f          file
+	c          *Config
+	errs       []error
+	principals []access.Principal
+	notify     [][]string // per entry of c.Heartbeats
+}
+
+func (l *loader) fail(item, format string, args ...any) {
+	l.errs = append(l.errs, fmt.Errorf("%s: "+format, append([]any{item}, args...)...))
+}
+
+func (l *loader) placeholder(item, secret string) {
+	if strings.Contains(secret, placeholderMarker) {
+		l.c.placeholders = append(l.c.placeholders, item)
 	}
+}
 
+func (l *loader) checkAudiences(item string, names []string) {
+	for _, a := range names {
+		if _, ok := l.f.Audiences[a]; !ok {
+			l.fail(item, "references an unknown audience") // the name could be a misplaced device key
+		}
+	}
+}
+
+// checkTop checks listen, upstream and limits.
+func (l *loader) checkTop() {
+	f := l.f
 	if f.Listen == "" {
-		fail("listen", "required")
+		l.fail("listen", "required")
 	}
 	if u, err := url.Parse(f.Upstream.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
 		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		// Credentials belong in user and password, where they are kept out of
 		// output; a query or fragment would swallow the paths appended to it.
-		fail("upstream.url", "must be an http or https URL without credentials, query or fragment")
+		l.fail("upstream.url", "must be an http or https URL without credentials, query or fragment")
 	}
 	if p := f.Upstream.Prefix; p != "" && (!keyPattern.MatchString(p) || p == "." || p == "..") {
-		fail("upstream.prefix", "one path segment of A-Z a-z 0-9 - . _ ~")
+		l.fail("upstream.prefix", "one path segment of A-Z a-z 0-9 - . _ ~")
 	}
 	if f.Upstream.Timeout <= 0 {
-		fail("upstream.timeout", "required and positive")
+		l.fail("upstream.timeout", "required and positive")
 	}
 	if (f.Upstream.User == "") != (f.Upstream.Password == "") {
-		fail("upstream", "user and password must be set together")
+		l.fail("upstream", "user and password must be set together")
 	}
 	if min(f.Limits.Title, f.Limits.Subtitle, f.Limits.Body) < 1 {
-		fail("limits", "values must be positive integers")
+		l.fail("limits", "values must be positive integers")
 	}
+}
 
-	for _, name := range slices.Sorted(maps.Keys(f.Audiences)) {
+func (l *loader) checkAudienceNames() {
+	for _, name := range slices.Sorted(maps.Keys(l.f.Audiences)) {
 		item := "audiences." + shown(name)
 		if !namePattern.MatchString(name) {
-			fail(item, "name may contain only a-z, 0-9 and -")
+			l.fail(item, "name may contain only a-z, 0-9 and -")
 		}
-		if len(f.Audiences[name]) == 0 || slices.Contains(f.Audiences[name], "") {
-			fail(item, "must list device keys, none empty")
-		}
-	}
-	checkAudiences := func(item string, names []string) {
-		for _, a := range names {
-			if _, ok := f.Audiences[a]; !ok {
-				fail(item, "references an unknown audience") // the name could be a misplaced device key
-			}
+		if keys := l.f.Audiences[name]; len(keys) == 0 || slices.Contains(keys, "") {
+			l.fail(item, "must list device keys, none empty")
 		}
 	}
+}
 
-	c := &Config{Listen: f.Listen, Upstream: f.Upstream, Limits: f.Limits, Rates: map[string]ratelimit.Rate{}}
-	placeholder := func(item, secret string) {
-		if strings.Contains(secret, placeholderMarker) {
-			c.placeholders = append(c.placeholders, item)
+// addPrincipal checks one principal and adds it, with its rate and
+// heartbeat, to the result.
+func (l *loader) addPrincipal(name string) {
+	p, item := l.f.Principals[name], "principals."+shown(name)
+	if !namePattern.MatchString(name) {
+		l.fail(item, "name may contain only a-z, 0-9 and -")
+	}
+	if len(p.Token) < minTokenLen {
+		l.fail(item+".token", "required, at least %d characters", minTokenLen)
+	}
+	l.placeholder(item+".token", p.Token)
+	via := map[string]access.Via{"header": access.ViaHeader, "url": access.ViaURL}[p.Via]
+	if via == 0 {
+		l.fail(item+".via", `must be "header" or "url"`)
+	}
+	l.checkAudiences(item+".audiences", p.Audiences)
+	set, err := push.NewSet(p.Set)
+	if err != nil {
+		l.fail(item+".set", "%v", err)
+	}
+	if p.Rate != "" {
+		if l.c.Rates[name], err = ratelimit.ParseRate(p.Rate); err != nil {
+			l.fail(item+".rate", "%v", err)
 		}
 	}
-	placeholder("upstream.prefix", f.Upstream.Prefix)
-	placeholder("upstream.password", f.Upstream.Password)
-	var principals []access.Principal
-	var notify [][]string // per entry of c.Heartbeats
-	for _, name := range slices.Sorted(maps.Keys(f.Principals)) {
-		p, item := f.Principals[name], "principals."+shown(name)
-		if !namePattern.MatchString(name) {
-			fail(item, "name may contain only a-z, 0-9 and -")
-		}
-		if len(p.Token) < minTokenLen {
-			fail(item+".token", "required, at least %d characters", minTokenLen)
-		}
-		placeholder(item+".token", p.Token)
-		via := map[string]access.Via{"header": access.ViaHeader, "url": access.ViaURL}[p.Via]
-		if via == 0 {
-			fail(item+".via", `must be "header" or "url"`)
-		}
-		checkAudiences(item+".audiences", p.Audiences)
-		set, err := push.NewSet(p.Set)
-		if err != nil {
-			fail(item+".set", "%v", err)
-		}
-		if p.Rate != "" {
-			if c.Rates[name], err = ratelimit.ParseRate(p.Rate); err != nil {
-				fail(item+".rate", "%v", err)
-			}
-		}
-		if hb := p.Heartbeat; hb != nil {
-			if hb.Timeout < time.Minute {
-				fail(item+".heartbeat.timeout", "must be at least 1m")
-			}
-			if len(hb.Notify) == 0 {
-				fail(item+".heartbeat.notify", "required")
-			}
-			checkAudiences(item+".heartbeat.notify", hb.Notify)
-			hbSet, err := push.NewSet(hb.Set)
-			if err != nil {
-				fail(item+".heartbeat.set", "%v", err)
-			}
-			c.Heartbeats = append(c.Heartbeats, watchdog.Target{Principal: name, Timeout: hb.Timeout, Set: hbSet})
-			notify = append(notify, hb.Notify)
-		}
-		principals = append(principals, access.Principal{Name: name, Token: p.Token, Via: via,
-			Audiences: p.Audiences, Set: set, Heartbeat: p.Heartbeat != nil})
+	if p.Heartbeat != nil {
+		l.addHeartbeat(name, item+".heartbeat")
 	}
-	// The prefix and password must not repeat a token or the app key, which
-	// are handed to senders and phones; reused, they would be exposed with
-	// them. Tokens and the app key are compared with each other in access.
+	l.principals = append(l.principals, access.Principal{Name: name, Token: p.Token, Via: via,
+		Audiences: p.Audiences, Set: set, Heartbeat: p.Heartbeat != nil})
+}
+
+func (l *loader) addHeartbeat(name, item string) {
+	hb := l.f.Principals[name].Heartbeat
+	if hb.Timeout < time.Minute {
+		l.fail(item+".timeout", "must be at least 1m")
+	}
+	if len(hb.Notify) == 0 {
+		l.fail(item+".notify", "required")
+	}
+	l.checkAudiences(item+".notify", hb.Notify)
+	set, err := push.NewSet(hb.Set)
+	if err != nil {
+		l.fail(item+".set", "%v", err)
+	}
+	l.c.Heartbeats = append(l.c.Heartbeats, watchdog.Target{Principal: name, Timeout: hb.Timeout, Set: set})
+	l.notify = append(l.notify, hb.Notify)
+}
+
+// checkSecretReuse rejects a prefix or password that repeats a token or the
+// app key, which are handed to senders and phones; reused, they would be
+// exposed with them. Tokens and the app key are compared with each other in
+// access.
+func (l *loader) checkSecretReuse() {
 	exposed := map[string]bool{}
-	for _, p := range f.Principals {
+	for _, p := range l.f.Principals {
 		exposed[p.Token] = true
 	}
-	if f.App != nil {
-		exposed[f.App.Key] = true
+	if l.f.App != nil {
+		exposed[l.f.App.Key] = true
 	}
-	if pre := f.Upstream.Prefix; pre != "" && (exposed[pre] || pre == f.Upstream.Password) {
-		fail("upstream.prefix", "must differ from every token, app.key and upstream.password")
+	if pre := l.f.Upstream.Prefix; pre != "" && (exposed[pre] || pre == l.f.Upstream.Password) {
+		l.fail("upstream.prefix", "must differ from every token, app.key and upstream.password")
 	}
-	if pw := f.Upstream.Password; pw != "" && exposed[pw] {
-		fail("upstream.password", "must differ from every token and app.key")
+	if pw := l.f.Upstream.Password; pw != "" && exposed[pw] {
+		l.fail("upstream.password", "must differ from every token and app.key")
 	}
+}
 
-	appKey := ""
-	if f.App != nil {
-		appKey = f.App.Key
-		placeholder("app.key", appKey)
-		if len(appKey) < minTokenLen || !keyPattern.MatchString(appKey) {
-			fail("app.key", "required, at least %d characters from A-Z a-z 0-9 - . _ ~", minTokenLen)
-		}
-		var err error
-		if c.AppRate, err = ratelimit.ParseRate(cmp.Or(f.App.Rate, defaultAppRate)); err != nil {
-			fail("app.rate", "%v", err)
-		}
+// loadApp checks the app section and returns the app key, empty when the
+// App channel is disabled.
+func (l *loader) loadApp() string {
+	if l.f.App == nil {
+		return ""
 	}
-	if len(errs) > 0 {
-		return nil, errors.Join(errs...)
+	key := l.f.App.Key
+	l.placeholder("app.key", key)
+	if len(key) < minTokenLen || !keyPattern.MatchString(key) {
+		l.fail("app.key", "required, at least %d characters from A-Z a-z 0-9 - . _ ~", minTokenLen)
 	}
-
-	d, err := access.New(f.Audiences, principals, appKey)
-	if err != nil {
-		return nil, err // names principals or the app key, never a secret
+	var err error
+	if l.c.AppRate, err = ratelimit.ParseRate(cmp.Or(l.f.App.Rate, defaultAppRate)); err != nil {
+		l.fail("app.rate", "%v", err)
 	}
-	c.Directory = d
-	for i := range c.Heartbeats {
-		c.Heartbeats[i].Keys = d.Keys(notify[i]...)
-	}
-	return c, nil
+	return key
 }
 
 // yamlError rebuilds a decoding error from its line number and, for unknown

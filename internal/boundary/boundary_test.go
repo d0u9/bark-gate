@@ -1,6 +1,7 @@
 // Package boundary holds tests that guard the repository's structure:
 // the dependency direction between packages (AGENTS.md, "Dependency
-// direction") and the module's dependencies (spec §11).
+// direction"), the module's dependencies (spec §11) and function length
+// (AGENTS.md, "Changing code").
 package boundary
 
 import (

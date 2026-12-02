@@ -229,7 +229,7 @@ with one, a plain function is enough.
   commit says why each changed file changed. A golden file nothing produces
   any more is an error. Golden files contain invented data only.
 - **Functions stay short.** A function is at most 60 lines, unless it is one
-  flat table. Longer work is split into named steps that each do one thing.
+  flat table. Guard: `internal/boundary` checks non-test files. Longer work is split into named steps that each do one thing.
 - **Formats change in place.** Before 1.0, config and other formats change in
   place: the release notes and README say what changed, and no compatibility
   shim keeps the old form working.
@@ -250,7 +250,8 @@ with one, a plain function is enough.
 - **Name guards where they exist.** A rule says which test guards it; a rule
   without a guard says nothing, and a missing guard is not permission.
   Existing guards: `internal/boundary` (dependency direction, no `net/http`
-  in domain packages), the `go.mod` test (dependencies), `barktest`'s
+  in domain packages, function length), the `go.mod` test (dependencies),
+  `barktest`'s
   capturing logger (no secrets in output).
 - **Known violations are listed, not copied.** Code that predates a rule is
   listed below. Do not copy or extend it. Remove each line in the change that
@@ -258,9 +259,7 @@ with one, a plain function is enough.
 
 ### Known violations
 
-- `internal/config/config.go` `Load` is 162 lines (limit 60).
-- `cmd/bark-gate/main.go` `run` is 87 lines (limit 60).
-- The function length limit has no guard test yet.
+None.
 
 ## Security invariants — mandatory
 

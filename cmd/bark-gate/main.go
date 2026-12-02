@@ -52,16 +52,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "bark-gate: -config is required")
 		return 2
 	}
-	f, err := os.Open(*path)
-	var cfg *config.Config
-	exposed := false
-	if err == nil {
-		if fi, statErr := f.Stat(); statErr == nil {
-			exposed = fi.Mode().Perm()&0o077 != 0
-		}
-		cfg, err = config.Load(f)
-		f.Close()
-	}
+	cfg, exposed, err := load(*path)
 	if err != nil {
 		fmt.Fprintf(stderr, "bark-gate: %v\n", err)
 		return 1
@@ -81,7 +72,27 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "configuration ok")
 		return 0
 	}
+	return serve(ctx, cfg, exposed, stderr)
+}
 
+// load reads the configuration file and reports whether other users can
+// read it.
+func load(path string) (cfg *config.Config, exposed bool, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	if fi, statErr := f.Stat(); statErr == nil {
+		exposed = fi.Mode().Perm()&0o077 != 0
+	}
+	cfg, err = config.Load(f)
+	return cfg, exposed, err
+}
+
+// serve runs the server and the watchdog until ctx is done or the server
+// stops.
+func serve(ctx context.Context, cfg *config.Config, exposed bool, stderr io.Writer) int {
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 	if exposed {
 		logger.Warn(exposedConfig)
