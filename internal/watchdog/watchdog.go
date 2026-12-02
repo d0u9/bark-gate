@@ -1,15 +1,16 @@
 // Package watchdog tracks heartbeats and alerts when a principal goes
 // silent or comes back (spec §5).
 //
-// State lives only in memory: after a restart every principal starts its
-// grace period again, and a multi-instance deployment would see each
-// instance alert on its own.
+// State lives in memory and, when a state file is configured, is saved
+// there so that a principal lost before a restart is still lost after it.
+// A multi-instance deployment would see each instance alert on its own.
 package watchdog
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -21,32 +22,92 @@ import (
 type Target struct {
 	Principal string
 	Timeout   time.Duration
+	Audiences []string // notify audience names, for the log
 	Keys      []string // notify device keys, merged and deduplicated
 	Set       push.Set
+}
+
+// Options configure a Watchdog.
+type Options struct {
+	Logger    *slog.Logger // nil discards
+	StateFile string       // empty keeps state only in memory
+}
+
+// alert is one state change to report. It is also the saved form of a
+// queued alert.
+type alert struct {
+	Lost     bool      `json:"lost"`
+	LastSeen time.Time `json:"last_seen"`
+	failed   bool      // an earlier send failed; logged once
+}
+
+func (a alert) word() string {
+	if a.Lost {
+		return "lost"
+	}
+	return "restored"
 }
 
 type state struct {
 	Target
 	last    time.Time
-	lost    bool     // the state the latest alert reports, sent or not
-	pending []string // alerts not yet sent, oldest first
+	lost    bool    // the state the latest alert reports, sent or not
+	pending []alert // alerts not yet sent, oldest first
+}
+
+func (s *state) text(a alert) string {
+	return fmt.Sprintf("%s: heartbeat %s, last seen %s", s.Principal, a.word(), a.LastSeen.UTC().Format(time.RFC3339))
 }
 
 // Watchdog holds heartbeat state. It is safe for concurrent use.
 type Watchdog struct {
 	mu      sync.Mutex
 	sender  push.Sender
+	log     *slog.Logger
+	file    string
+	start   time.Time
 	targets map[string]*state
+	dirty   bool // state changed since the last save
 }
 
 // New starts watching targets. Every target counts as having sent a
-// heartbeat at start, so the grace period equals its timeout.
-func New(targets []Target, sender push.Sender, start time.Time) *Watchdog {
-	w := &Watchdog{sender: sender, targets: map[string]*state{}}
+// heartbeat at start, so the grace period equals its timeout; a target the
+// state file records as lost stays lost until its next heartbeat. The only
+// error is a state file whose directory does not exist.
+func New(targets []Target, sender push.Sender, start time.Time, opt Options) (*Watchdog, error) {
+	w := &Watchdog{sender: sender, log: opt.Logger, file: opt.StateFile, start: start, targets: map[string]*state{}}
+	if w.log == nil {
+		w.log = slog.New(slog.DiscardHandler)
+	}
 	for _, t := range targets {
 		w.targets[t.Principal] = &state{Target: t, last: start}
 	}
-	return w
+	if w.file == "" {
+		return w, nil
+	}
+	if err := checkDir(w.file); err != nil {
+		return nil, err
+	}
+	w.restore(readState(w.file, w.log))
+	w.dirty = true // the first check drops removed principals from the file
+	return w, nil
+}
+
+// restore applies saved state; principals no longer configured are dropped.
+func (w *Watchdog) restore(saved map[string]record) {
+	for name, r := range saved {
+		s := w.targets[name]
+		if s == nil {
+			continue
+		}
+		if r.Lost {
+			s.lost, s.last = true, r.LastSeen
+		}
+		for _, a := range r.Pending {
+			a.failed = true // delayed by the restart; its success is logged
+			s.pending = append(s.pending, a)
+		}
+	}
 }
 
 // Interval is how often Check should run: the smaller of 1 minute and a
@@ -68,51 +129,86 @@ func (w *Watchdog) Beat(principal string, now time.Time) {
 	}
 }
 
-// Check queues an alert for every state change since the last check, then
-// sends each target's queued alerts in order. An alert stays queued until it
-// is sent, so alerts are delayed by an upstream outage but never lost, even
-// if the state changes back meanwhile. An alert that reached only some device
-// keys counts as sent, so the others are not alerted again; it is still
-// reported. The returned error names the principals whose alerts failed.
+// Check queues an alert for every state change since the last check, sends
+// each target's queued alerts in order, then saves the state if it changed.
+// An alert stays queued until it is sent, so alerts are delayed by an
+// upstream outage but never lost, even if the state changes back meanwhile.
+// An alert that reached only some device keys counts as sent, so the others
+// are not alerted again. Every change and failure is logged; the returned
+// error also names the principals whose alerts failed.
 func (w *Watchdog) Check(ctx context.Context, now time.Time) error {
-	type job struct {
-		s      *state
-		alerts []string
-	}
-	var jobs []job
-	w.mu.Lock()
-	for _, s := range w.targets {
-		if silent := now.Sub(s.last) > s.Timeout; silent != s.lost {
-			word := "restored"
-			if silent {
-				word = "lost"
-			}
-			s.lost = silent
-			s.pending = append(s.pending,
-				fmt.Sprintf("%s: heartbeat %s, last seen %s", s.Principal, word, s.last.UTC().Format(time.RFC3339)))
-		}
-		if len(s.pending) > 0 {
-			jobs = append(jobs, job{s, slices.Clone(s.pending)})
-		}
-	}
-	w.mu.Unlock()
-
+	jobs := w.queue(now)
 	// Send without the lock, so heartbeats are not blocked by a slow upstream.
 	// Only Check changes pending; it must not run concurrently with itself.
 	var errs []error
-	for _, j := range jobs {
-		for _, text := range j.alerts {
-			err := w.sender.Send(ctx, j.s.Keys, push.Message{Body: text, Set: j.s.Set})
-			if err != nil {
-				errs = append(errs, fmt.Errorf("%s: alert failed: %w", j.s.Principal, err))
-			}
-			if err != nil && !errors.Is(err, push.ErrPartial) {
-				break // keep this and later alerts queued, in order
-			}
-			w.mu.Lock()
-			j.s.pending = j.s.pending[1:]
-			w.mu.Unlock()
+	for _, s := range jobs {
+		errs = append(errs, w.send(ctx, s)...)
+	}
+	w.save()
+	return errors.Join(errs...)
+}
+
+// queue records state changes and returns the targets with alerts to send.
+func (w *Watchdog) queue(now time.Time) []*state {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var jobs []*state
+	for _, s := range w.targets {
+		// A target lost before the restart needs a heartbeat since then to
+		// recover, even if a longer timeout now covers its last one.
+		silent := now.Sub(s.last) > s.Timeout || (s.lost && s.last.Before(w.start))
+		if silent != s.lost {
+			a := alert{Lost: silent, LastSeen: s.last}
+			s.lost = silent
+			s.pending = append(s.pending, a)
+			w.dirty = true
+			w.log.Info("heartbeat "+a.word(), w.attrs(s, a)...)
+		}
+		if len(s.pending) > 0 {
+			jobs = append(jobs, s)
 		}
 	}
-	return errors.Join(errs...)
+	return jobs
+}
+
+// send sends s's queued alerts in order, stopping at the first failure.
+func (w *Watchdog) send(ctx context.Context, s *state) []error {
+	w.mu.Lock()
+	alerts := slices.Clone(s.pending)
+	w.mu.Unlock()
+	var errs []error
+	for _, a := range alerts {
+		err := w.sender.Send(ctx, s.Keys, push.Message{Body: s.text(a), Set: s.Set})
+		partial := errors.Is(err, push.ErrPartial)
+		w.mu.Lock()
+		switch {
+		case err != nil && !partial:
+			if !a.failed {
+				w.log.Warn("watchdog alert failed", append(w.attrs(s, a), "error", err.Error())...)
+			}
+			s.pending[0].failed = true
+		case partial:
+			w.log.Warn("watchdog alert partially delivered", append(w.attrs(s, a), "error", err.Error())...)
+		case a.failed:
+			w.log.Info("watchdog alert sent", w.attrs(s, a)...)
+		}
+		if err == nil || partial {
+			s.pending = s.pending[1:]
+			w.dirty = true
+		}
+		w.mu.Unlock()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: alert failed: %w", s.Principal, err))
+		}
+		if err != nil && !partial {
+			break // keep this and later alerts queued, in order
+		}
+	}
+	return errs
+}
+
+// attrs are the log fields of an alert. Device keys are never logged.
+func (w *Watchdog) attrs(s *state, a alert) []any {
+	return []any{"principal", s.Principal, "audiences", s.Audiences, "alert", a.word(),
+		"last_seen", a.LastSeen.UTC().Format(time.RFC3339)}
 }

@@ -60,7 +60,7 @@ func TestLoadValid(t *testing.T) {
 	if !reflect.DeepEqual(c.Rates, map[string]ratelimit.Rate{"host-a-monitor": {N: 30, Per: time.Minute}}) {
 		t.Errorf("rates: %+v", c.Rates)
 	}
-	want := []watchdog.Target{{Principal: "host-a-monitor", Timeout: 45 * time.Minute,
+	want := []watchdog.Target{{Principal: "host-a-monitor", Timeout: 45 * time.Minute, Audiences: []string{"alice", "home"},
 		Keys: []string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2", "EXAMPLEDEVICEKEY3"}, Set: push.Set{"group": "monitor"}}}
 	if !reflect.DeepEqual(c.Heartbeats, want) {
 		t.Errorf("heartbeats: %+v", c.Heartbeats)
@@ -243,5 +243,16 @@ app.key: required, at least 22 characters from A-Z a-z 0-9 - . _ ~
 app.rate: rate must look like "30/min" or "5/s"`
 	if got := err.Error(); got != want {
 		t.Errorf("error:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestLoadStateFile(t *testing.T) {
+	c, err := Load(strings.NewReader(valid))
+	if err != nil || c.StateFile != "" {
+		t.Fatalf("default: %q %v", c.StateFile, err)
+	}
+	c, err = Load(strings.NewReader(valid + "watchdog:\n  state_file: /var/lib/bark-gate/watchdog.json\n"))
+	if err != nil || c.StateFile != "/var/lib/bark-gate/watchdog.json" {
+		t.Errorf("set: %q %v", c.StateFile, err)
 	}
 }

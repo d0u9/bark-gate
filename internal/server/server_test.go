@@ -52,8 +52,8 @@ func newEnv(t *testing.T) env {
 	sender := &barktest.Sender{}
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	// bob-shortcut's grace period has already run out at now.
-	wd := watchdog.New([]watchdog.Target{{Principal: "bob-shortcut", Timeout: 10 * time.Minute,
-		Keys: []string{"EXAMPLEDEVICEKEY3"}}}, sender, now.Add(-20*time.Minute))
+	wd, _ := watchdog.New([]watchdog.Target{{Principal: "bob-shortcut", Timeout: 10 * time.Minute,
+		Keys: []string{"EXAMPLEDEVICEKEY3"}}}, sender, now.Add(-20*time.Minute), watchdog.Options{})
 	forwarder := &barktest.Forwarder{}
 	srv := New(Options{Directory: dir, Limits: push.DefaultLimits, Sender: sender, Logger: logger, Watchdog: wd,
 		Rates:     map[string]ratelimit.Rate{"bob-shortcut": {N: 2, Per: time.Minute}},

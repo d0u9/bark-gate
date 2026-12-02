@@ -225,14 +225,37 @@ anyone noticing.
   audiences first, then send once.
 - **`set`**: watchdog pushes use `heartbeat.set`, configured separately from the
   principal's own push `set`.
-- **State is kept only in memory**, with no database:
-  - At process start, every principal is treated as having just sent a
-    heartbeat, so the grace period equals its `timeout`. A restart therefore
-    raises no false alarms. The cost: a principal that was already lost before
-    the restart alerts only after another `timeout`. Write this in the README.
-  - Config changes require a process restart. After a restart, new principals
-    also start their grace period at startup, and removed principals are no
-    longer checked.
+- **Logging**: every state change is logged at INFO with `msg`
+  (`heartbeat lost` or `heartbeat restored`), `principal`, `audiences` (the
+  `notify` names), `alert` and `last_seen` (UTC RFC 3339). The first failed
+  send of an alert is logged at WARN as `watchdog alert failed`, a partial
+  delivery at WARN as `watchdog alert partially delivered`, and the success of
+  an alert that failed earlier or was queued over a restart at INFO as
+  `watchdog alert sent`. Device keys are never logged.
+- **Restarts**: at process start, every principal is treated as having just
+  sent a heartbeat, so the grace period equals its `timeout`. A restart
+  therefore raises no false alarms, and downtime during it is not counted.
+  Config changes require a restart; new principals also start their grace
+  period at startup, and removed principals are no longer checked.
+- **State file** (`watchdog.state_file`, optional): without it, state is kept
+  only in memory, and a principal lost before a restart counts as healthy
+  after it, so its restored alert never comes; write this in the README. With
+  it, no database is used; one JSON file holds, for each principal that is
+  lost or has queued alerts, whether it is lost, its last heartbeat while
+  lost, and its queued alerts.
+  - At startup a lost principal stays lost until its first heartbeat after
+    the restart, which sends restored, even if a longer `timeout` would now
+    cover its last heartbeat. Queued alerts are sent in order as before.
+    Healthy principals start their grace period as above. Saved principals
+    that are no longer configured are dropped and removed from the file at
+    the first check.
+  - A missing file is no saved state. An unreadable or invalid file is logged
+    at WARN and treated as missing; startup continues. A missing directory
+    refuses startup.
+  - The file is written only after a check that changed the state, by writing
+    a temporary file in the same directory (named after the state file with a
+    `.tmp-` suffix, mode 0600), syncing it and renaming it over the state file.
+    A failed write is logged at WARN and retried at the next check.
 - **Single instance**: heartbeat state is per process. With several instances,
   a heartbeat reaches only one of them and the others report it lost. A
   deployment that uses heartbeats runs exactly one instance. Write this in the
@@ -337,6 +360,9 @@ limits:                          # optional; these are the defaults
   subtitle: 256
   body: 3072
 
+watchdog:                        # optional
+  state_file: /var/lib/bark-gate/watchdog.json  # optional (§5)
+
 audiences:
   alice: [EXAMPLEDEVICEKEY1, EXAMPLEDEVICEKEY2]
   bob:   [EXAMPLEDEVICEKEY3]
@@ -386,6 +412,10 @@ item and the key, but never prints a secret value.
   from every principal's token.
   `app.rate` follows the `rate` format (§8) and defaults to `30/min`.
 - Each `limits` value must be a positive integer.
+- `watchdog.state_file` is optional; empty or absent keeps watchdog state in
+  memory only. Its directory must exist at startup.
+- Every file bark-gate writes at run time has its path, or its directory, set
+  in the config; there are no fixed runtime paths.
 - Unknown keys are an error, so typos are never silently ignored.
 
 ## 8. Rate limiting
@@ -462,7 +492,8 @@ item and the key, but never prints a secret value.
 
 - bark-server endpoints beyond §6 and the App channel allowlist (§16); calling
   APNs directly, bypassing bark-server.
-- Databases, persistent heartbeat state, an admin UI, an admin API.
+- Databases, an admin UI, an admin API; heartbeat state shared between
+  instances; heartbeat history or a query interface.
 - Config hot reload (SIGHUP).
 - IP-based access control; rate limiting of authentication failures.
 - Multi-level heartbeat alerts; retries for the push endpoint.
@@ -518,6 +549,11 @@ item and the key, but never prints a secret value.
   - One push after recovery;
   - On push failure the state is kept and the push is resent on the next check;
   - The grace period after a restart;
+  - With a state file: lost survives a restart and recovers on the first
+    heartbeat; queued alerts survive a restart; a corrupt file logs a warning
+    and starts fresh; a removed principal is dropped; a missing directory
+    refuses startup;
+  - One log line per state change, without device keys;
   - Device key deduplication when sending to several audiences.
 - **Rate limiting**: over the quota returns 429; heartbeat and push are counted
   separately.

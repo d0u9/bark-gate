@@ -136,6 +136,9 @@ limits:                          # optional; these are the defaults
   subtitle: 256
   body: 3072
 
+watchdog:                        # optional
+  state_file: /var/lib/bark-gate/watchdog.json  # optional; omit to keep state in memory only
+
 audiences:
   alice: [EXAMPLEDEVICEKEY1, EXAMPLEDEVICEKEY2]
   bob:   [EXAMPLEDEVICEKEY3]
@@ -178,6 +181,7 @@ principals:
 | `principals.<name>.heartbeat.timeout` | Silence longer than this is "lost"; at least `1m` |
 | `principals.<name>.heartbeat.notify` | Audiences alerted on loss and recovery |
 | `principals.<name>.heartbeat.set` | Fields forced onto watchdog alerts |
+| `watchdog.state_file` | Optional. File that keeps watchdog state across restarts; its directory must exist and be writable. Omit to keep state in memory only |
 
 `level` accepts `active`, `timeSensitive` and `passive`; `critical` is accepted
 only when written explicitly in a policy.
@@ -329,11 +333,31 @@ A path nobody uses can break without anyone noticing. A principal with a
 - Heartbeats and pushes have separate rate limit buckets, both at the
   principal's `rate`.
 
-**Restarts.** State lives in memory only. On start, every principal is treated
-as if it had just sent a heartbeat, so a restart never causes a false alarm.
-The cost: a principal that was already silent before the restart is reported
-only after another full `timeout`. Principals added to the config also start
-their grace period at startup; removed ones are no longer checked.
+- Every state change, failed alert, partial delivery and late success is
+  logged with `principal`, `audiences`, `alert` and `last_seen`; device keys
+  are never logged.
+
+**Restarts.** On start, every healthy principal is treated as if it had just
+sent a heartbeat, so a restart never causes a false alarm; downtime during the
+restart is not its fault. Principals added to the config start the same way;
+removed ones are no longer checked.
+
+Without `watchdog.state_file`, state lives in memory only: a principal that
+was lost before the restart counts as healthy again, so its `restored` alert
+never comes, and a lost one is reported only after another full `timeout`.
+
+With `watchdog.state_file`, bark-gate saves which principals are lost and
+which alerts are still queued:
+
+- A principal lost before the restart stays lost, and its first heartbeat
+  after the restart sends `restored`.
+- Alerts queued during an upstream outage are sent after the restart.
+- Removed principals are dropped from the file at the first check.
+- A missing directory stops startup. A missing file means no saved state. An
+  unreadable or corrupt file is logged as a warning and treated as missing.
+- The file is replaced atomically through a temporary file next to it, named
+  after it with a `.tmp-` suffix, so its directory must be writable. A failed
+  save is logged and retried at the next check.
 
 ## Bark app
 

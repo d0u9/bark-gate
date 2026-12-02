@@ -14,10 +14,13 @@ import (
 
 var t0 = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
+var target = Target{Principal: "host-a-monitor", Timeout: 10 * time.Minute, Audiences: []string{"alice"},
+	Keys: []string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2"}, Set: push.Set{"group": "monitor"}}
+
 func setup() (*Watchdog, *barktest.Sender) {
 	f := &barktest.Sender{}
-	return New([]Target{{Principal: "host-a-monitor", Timeout: 10 * time.Minute,
-		Keys: []string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2"}, Set: push.Set{"group": "monitor"}}}, f, t0), f
+	w, _ := New([]Target{target}, f, t0, Options{})
+	return w, f
 }
 
 func check(t *testing.T, w *Watchdog, at time.Duration) {

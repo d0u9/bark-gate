@@ -20,6 +20,9 @@ limits:                          # optional; these are the defaults
   subtitle: 256
   body: 3072
 
+watchdog:                        # optional
+  state_file: /var/lib/bark-gate/watchdog.json  # optional; omit to keep state in memory only
+
 audiences:
   alice: [EXAMPLEDEVICEKEY1, EXAMPLEDEVICEKEY2]
   bob:   [EXAMPLEDEVICEKEY3]

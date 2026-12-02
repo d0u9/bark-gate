@@ -72,7 +72,7 @@ lives in one place; a rule is defined once and every caller reuses it.
 | `internal/access` | Principals, token and App channel key lookup, `via`, ACL, audience key resolution and deduplication; returns one opaque denial (§4, §16) |
 | `internal/push` | `Message`, the `Sender` interface, field allowlist, length limits, `set` merge, `level` rules (§4) |
 | `internal/ratelimit` | Token buckets and `rate` parsing (§8) |
-| `internal/watchdog` | Heartbeat state machine; sends alerts through `push.Sender` (§5) |
+| `internal/watchdog` | Heartbeat state machine, its log lines and its state file; sends alerts through `push.Sender` (§5) |
 | `internal/upstream` | bark-server client: implements `push.Sender` with the §6 success rules, and forwards App channel requests (§16) |
 | `internal/server` | HTTP: routing, 405/413/415, request decoding, the App channel allowlist, the 404 response, access log (§4, §9, §16) |
 | `internal/barktest` | Test doubles only: the fake bark-server, a recording `push.Sender`, and the capturing logger |
@@ -233,6 +233,10 @@ with one, a plain function is enough.
 - **Formats change in place.** Before 1.0, config and other formats change in
   place: the release notes and README say what changed, and no compatibility
   shim keeps the old form working.
+- **Runtime paths are configured.** Everything an operator may need to
+  change is a config key. Every file bark-gate writes at run time, temporary
+  files included, takes its path or directory from the config; never a fixed
+  path or the working directory by default.
 - **Scope.** Keep changes scoped; add focused tests with invented data for
   changed behavior; update examples and their tests when formats change.
 - Run `go vet ./...`, `gofmt -l .` and `go test -race ./...` before every
@@ -251,8 +255,7 @@ with one, a plain function is enough.
   without a guard says nothing, and a missing guard is not permission.
   Existing guards: `internal/boundary` (dependency direction, no `net/http`
   in domain packages, function length), the `go.mod` test (dependencies),
-  `barktest`'s
-  capturing logger (no secrets in output).
+  `barktest`'s capturing logger (no secrets in output).
 - **Known violations are listed, not copied.** Code that predates a rule is
   listed below. Do not copy or extend it. Remove each line in the change that
   fixes it.

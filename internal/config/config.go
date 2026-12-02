@@ -34,6 +34,7 @@ type Config struct {
 	Rates      map[string]ratelimit.Rate // by principal; absent means no limit
 	Heartbeats []watchdog.Target
 	AppRate    ratelimit.Rate // the App channel's global rate; zero when disabled
+	StateFile  string         // the watchdog state file; empty keeps state in memory
 
 	placeholders []string // items still holding a documentation placeholder
 }
@@ -63,6 +64,9 @@ type file struct {
 	Audiences  map[string][]string
 	Principals map[string]principal
 	App        *appSection
+	Watchdog   struct {
+		StateFile string `yaml:"state_file"`
+	}
 }
 
 type appSection struct {
@@ -103,7 +107,8 @@ func Load(r io.Reader) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	l := &loader{f: f, c: &Config{Listen: f.Listen, Upstream: f.Upstream, Limits: f.Limits, Rates: map[string]ratelimit.Rate{}}}
+	l := &loader{f: f, c: &Config{Listen: f.Listen, Upstream: f.Upstream, Limits: f.Limits, Rates: map[string]ratelimit.Rate{},
+		StateFile: f.Watchdog.StateFile}}
 	l.checkTop()
 	l.checkAudienceNames()
 	l.placeholder("upstream.prefix", f.Upstream.Prefix)
@@ -265,7 +270,8 @@ func (l *loader) addHeartbeat(name, item string) {
 	if err != nil {
 		l.fail(item+".set", "%v", err)
 	}
-	l.c.Heartbeats = append(l.c.Heartbeats, watchdog.Target{Principal: name, Timeout: hb.Timeout, Set: set})
+	l.c.Heartbeats = append(l.c.Heartbeats, watchdog.Target{Principal: name, Timeout: hb.Timeout,
+		Audiences: hb.Notify, Set: set})
 	l.notify = append(l.notify, hb.Notify)
 }
 

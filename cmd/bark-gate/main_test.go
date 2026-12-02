@@ -71,7 +71,10 @@ func TestEndToEnd(t *testing.T) {
 	clock.Store(t0.UnixNano())
 	now := func() time.Time { return time.Unix(0, clock.Load()).UTC() }
 	logger, log := barktest.NewLog(t, secrets...)
-	handler, wd := build(cfg, logger, now)
+	handler, wd, err := build(cfg, logger, now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	gate := httptest.NewServer(handler)
 	defer gate.Close()
 
@@ -122,8 +125,19 @@ func TestEndToEnd(t *testing.T) {
 	if got := bark.Requests(); !reflect.DeepEqual(got, want) {
 		t.Errorf("bark-server received:\n%v\nwant:\n%v", got, want)
 	}
-	if n := len(log.Lines(t)); n != 5 {
-		t.Errorf("%d log lines, want 5", n)
+	// Five requests and the two watchdog changes.
+	var changes []any
+	for _, l := range log.Lines(t) {
+		if l["msg"] != "request" {
+			changes = append(changes, []any{l["msg"], l["principal"], l["audiences"], l["last_seen"]})
+		}
+	}
+	wantChanges := []any{
+		[]any{"heartbeat lost", "host-a-monitor", []any{"alice", "home"}, beat.Format(time.RFC3339)},
+		[]any{"heartbeat restored", "host-a-monitor", []any{"alice", "home"}, "2026-01-02T03:24:05Z"},
+	}
+	if n := len(log.Lines(t)); n != 7 || !reflect.DeepEqual(changes, wantChanges) {
+		t.Errorf("%d log lines, watchdog lines %v, want 7 and %v", n, changes, wantChanges)
 	}
 }
 
@@ -211,7 +225,10 @@ func TestEndToEndApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	logger, log := barktest.NewLog(t, secrets...)
-	handler, _ := build(cfg, logger, time.Now)
+	handler, _, err := build(cfg, logger, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	gate := httptest.NewServer(handler)
 	defer gate.Close()
 

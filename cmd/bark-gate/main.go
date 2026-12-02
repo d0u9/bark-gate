@@ -97,7 +97,11 @@ func serve(ctx context.Context, cfg *config.Config, exposed bool, stderr io.Writ
 	if exposed {
 		logger.Warn(exposedConfig)
 	}
-	handler, wd := build(cfg, logger, time.Now)
+	handler, wd, err := build(cfg, logger, time.Now)
+	if err != nil {
+		logger.Error("startup failed", "error", err.Error())
+		return 1
+	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		logger.Error("listen failed", "error", err.Error())
@@ -113,9 +117,7 @@ func serve(ctx context.Context, cfg *config.Config, exposed bool, stderr io.Writ
 	for {
 		select {
 		case <-ticker.C:
-			if err := wd.Check(ctx, time.Now()); err != nil {
-				logger.Error("watchdog alert failed", "error", err.Error())
-			}
+			wd.Check(ctx, time.Now()) // the watchdog logs its own failures
 		case err := <-served:
 			logger.Error("server stopped", "error", err.Error())
 			return 1
@@ -135,10 +137,13 @@ func serve(ctx context.Context, cfg *config.Config, exposed bool, stderr io.Writ
 }
 
 // build assembles the HTTP handler and the watchdog from a configuration.
-func build(cfg *config.Config, logger *slog.Logger, now func() time.Time) (*server.Server, *watchdog.Watchdog) {
+func build(cfg *config.Config, logger *slog.Logger, now func() time.Time) (*server.Server, *watchdog.Watchdog, error) {
 	u := cfg.Upstream
 	sender := upstream.New(u.URL, u.Prefix, u.User, u.Password, u.Timeout)
-	wd := watchdog.New(cfg.Heartbeats, sender, now())
+	wd, err := watchdog.New(cfg.Heartbeats, sender, now(), watchdog.Options{Logger: logger, StateFile: cfg.StateFile})
+	if err != nil {
+		return nil, nil, err
+	}
 	return server.New(server.Options{
 		Directory: cfg.Directory,
 		Limits:    cfg.Limits,
@@ -149,5 +154,5 @@ func build(cfg *config.Config, logger *slog.Logger, now func() time.Time) (*serv
 		AppRate:   cfg.AppRate,
 		Logger:    logger,
 		Now:       now,
-	}), wd
+	}), wd, nil
 }
