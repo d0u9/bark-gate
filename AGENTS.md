@@ -126,6 +126,30 @@ Only `_test.go` files may import `barktest`, from any package.
   gives `server` a `now func() time.Time` and runs the watchdog ticker. Tests
   pass explicit times; there is no fake clock or fake ticker.
 
+### Package APIs
+
+The existing packages follow these conventions; new APIs follow them too.
+
+- **Small surface.** Export only what another package calls. Fields of
+  stateful types are unexported; a caller that needs a fact gets a method.
+  Every exported identifier has a doc comment.
+- **One constructor.** A type with invariants or state is built by `New`
+  (or `NewX` when the package has several types), never as a struct literal
+  at the call site. It returns an error only if its input can be invalid,
+  and it validates everything it is given.
+- **Parameters.** Required dependencies are positional. Optional settings, or
+  a long list of settings, go in one `Options` struct whose zero values are
+  safe defaults (a nil `*slog.Logger` discards).
+- **Accept interfaces, return concrete types.** Constructors return a
+  concrete pointer for stateful types; small values (`Rate`, `Set`,
+  `Message`) are passed by value.
+- **Errors.** Wrap with `%w`. A condition callers act on is a sentinel error
+  in the owning package (`push.ErrPartial`) and is matched with `errors.Is`.
+  A lookup that must not say why it failed returns `ok bool`, not an error.
+  No error text carries a secret.
+- **Concurrency.** A type that is safe for concurrent use says so in its doc
+  comment; one that is not says which methods must not overlap.
+
 ### No duplicated logic
 
 - Before writing a function, search the repository for one that already does
