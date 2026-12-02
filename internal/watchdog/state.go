@@ -15,7 +15,7 @@ import (
 // or have queued alerts are saved; the others start fresh after a restart.
 type record struct {
 	Lost     bool      `json:"lost"`
-	LastSeen time.Time `json:"last_seen,omitzero"`
+	LastSeen time.Time `json:"last_seen"` // read only when Lost
 	Pending  []alert   `json:"pending,omitempty"`
 }
 
@@ -57,11 +57,7 @@ func (w *Watchdog) save() {
 	saved := map[string]record{}
 	for name, s := range w.targets {
 		if s.lost || len(s.pending) > 0 {
-			r := record{Lost: s.lost, Pending: s.pending}
-			if s.lost {
-				r.LastSeen = s.last
-			}
-			saved[name] = r
+			saved[name] = record{Lost: s.lost, LastSeen: s.last, Pending: s.pending}
 		}
 	}
 	data, err := json.Marshal(saved)

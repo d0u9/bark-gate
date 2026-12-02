@@ -117,7 +117,7 @@ func serve(ctx context.Context, cfg *config.Config, exposed bool, stderr io.Writ
 	for {
 		select {
 		case <-ticker.C:
-			wd.Check(ctx, time.Now()) // the watchdog logs its own failures
+			wd.Check(ctx, time.Now())
 		case err := <-served:
 			logger.Error("server stopped", "error", err.Error())
 			return 1

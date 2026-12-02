@@ -98,20 +98,14 @@ func TestEndToEnd(t *testing.T) {
 	beat := now()
 
 	clock.Store(t0.Add(5 * time.Minute).UnixNano())
-	if err := wd.Check(context.Background(), now()); err != nil {
-		t.Fatal(err)
-	}
+	wd.Check(context.Background(), now())
 	clock.Store(t0.Add(11 * time.Minute).UnixNano())
-	if err := wd.Check(context.Background(), now()); err != nil {
-		t.Fatal(err)
-	}
+	wd.Check(context.Background(), now())
 	clock.Store(t0.Add(20 * time.Minute).UnixNano())
 	if code := do("POST", "/heartbeat", "Bearer "+hdrToken, ""); code != 204 {
 		t.Fatalf("heartbeat: %d", code)
 	}
-	if err := wd.Check(context.Background(), now()); err != nil {
-		t.Fatal(err)
-	}
+	wd.Check(context.Background(), now())
 
 	alertKeys := []any{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2", "EXAMPLEDEVICEKEY3"}
 	want := []map[string]any{

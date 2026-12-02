@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -23,11 +24,23 @@ func setup() (*Watchdog, *barktest.Sender) {
 	return w, f
 }
 
+// setupLog is setup with a capturing logger.
+func setupLog(t *testing.T) (*Watchdog, *barktest.Sender, *barktest.Log) {
+	f := &barktest.Sender{}
+	logger, log := barktest.NewLog(t, "EXAMPLEDEVICEKEY")
+	w, _ := New([]Target{target}, f, t0, Options{Logger: logger})
+	return w, f, log
+}
+
 func check(t *testing.T, w *Watchdog, at time.Duration) {
 	t.Helper()
-	if err := w.Check(context.Background(), t0.Add(at)); err != nil {
-		t.Fatal(err)
-	}
+	w.Check(context.Background(), t0.Add(at))
+}
+
+// logged reports whether a log line has message msg.
+func logged(t *testing.T, log *barktest.Log, msg string) bool {
+	t.Helper()
+	return slices.ContainsFunc(log.Lines(t), func(l map[string]any) bool { return l["msg"] == msg })
 }
 
 func TestGracePeriod(t *testing.T) {
@@ -66,10 +79,10 @@ func TestLostOnceThenRestoredOnce(t *testing.T) {
 }
 
 func TestFailedAlertIsRetried(t *testing.T) {
-	w, f := setup()
+	w, f, log := setupLog(t)
 	f.SetErr(errors.New("upstream: timeout"))
-	if err := w.Check(context.Background(), t0.Add(11*time.Minute)); err == nil {
-		t.Fatal("failed alert not reported")
+	if check(t, w, 11*time.Minute); !logged(t, log, "watchdog alert failed") {
+		t.Fatal("failed alert not logged")
 	}
 	f.SetErr(nil)
 	check(t, w, 12*time.Minute)
@@ -115,10 +128,10 @@ func TestConcurrentBeatAndCheck(t *testing.T) {
 // A loss alert that fails must still be sent after the principal recovers,
 // followed by the restored alert (spec §5: delayed, never lost).
 func TestAlertsSurviveRecoveryDuringOutage(t *testing.T) {
-	w, f := setup()
+	w, f, log := setupLog(t)
 	f.SetErr(errors.New("upstream: timeout"))
-	if w.Check(context.Background(), t0.Add(11*time.Minute)) == nil {
-		t.Fatal("failed alert not reported")
+	if check(t, w, 11*time.Minute); !logged(t, log, "watchdog alert failed") {
+		t.Fatal("failed alert not logged")
 	}
 	w.Beat("host-a-monitor", t0.Add(12*time.Minute))
 	w.Check(context.Background(), t0.Add(13*time.Minute))
@@ -140,10 +153,10 @@ func TestAlertsSurviveRecoveryDuringOutage(t *testing.T) {
 
 // An alert that reached some device keys is not sent again.
 func TestPartialDeliveryIsNotRepeated(t *testing.T) {
-	w, f := setup()
+	w, f, log := setupLog(t)
 	f.SetErr(fmt.Errorf("upstream: %w", push.ErrPartial))
-	if err := w.Check(context.Background(), t0.Add(11*time.Minute)); !errors.Is(err, push.ErrPartial) {
-		t.Fatalf("partial delivery not reported: %v", err)
+	if check(t, w, 11*time.Minute); !logged(t, log, "watchdog alert partially delivered") {
+		t.Fatal("partial delivery not logged")
 	}
 	f.SetErr(nil)
 	check(t, w, 12*time.Minute)

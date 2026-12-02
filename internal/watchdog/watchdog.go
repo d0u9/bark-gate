@@ -134,18 +134,14 @@ func (w *Watchdog) Beat(principal string, now time.Time) {
 // An alert stays queued until it is sent, so alerts are delayed by an
 // upstream outage but never lost, even if the state changes back meanwhile.
 // An alert that reached only some device keys counts as sent, so the others
-// are not alerted again. Every change and failure is logged; the returned
-// error also names the principals whose alerts failed.
-func (w *Watchdog) Check(ctx context.Context, now time.Time) error {
-	jobs := w.queue(now)
+// are not alerted again. Every change and failure is logged.
+func (w *Watchdog) Check(ctx context.Context, now time.Time) {
 	// Send without the lock, so heartbeats are not blocked by a slow upstream.
 	// Only Check changes pending; it must not run concurrently with itself.
-	var errs []error
-	for _, s := range jobs {
-		errs = append(errs, w.send(ctx, s)...)
+	for _, s := range w.queue(now) {
+		w.send(ctx, s)
 	}
 	w.save()
-	return errors.Join(errs...)
 }
 
 // queue records state changes and returns the targets with alerts to send.
@@ -172,11 +168,10 @@ func (w *Watchdog) queue(now time.Time) []*state {
 }
 
 // send sends s's queued alerts in order, stopping at the first failure.
-func (w *Watchdog) send(ctx context.Context, s *state) []error {
+func (w *Watchdog) send(ctx context.Context, s *state) {
 	w.mu.Lock()
 	alerts := slices.Clone(s.pending)
 	w.mu.Unlock()
-	var errs []error
 	for _, a := range alerts {
 		err := w.sender.Send(ctx, s.Keys, push.Message{Body: s.text(a), Set: s.Set})
 		partial := errors.Is(err, push.ErrPartial)
@@ -197,14 +192,10 @@ func (w *Watchdog) send(ctx context.Context, s *state) []error {
 			w.dirty = true
 		}
 		w.mu.Unlock()
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: alert failed: %w", s.Principal, err))
-		}
 		if err != nil && !partial {
-			break // keep this and later alerts queued, in order
+			return // keep this and later alerts queued, in order
 		}
 	}
-	return errs
 }
 
 // attrs are the log fields of an alert. Device keys are never logged.
