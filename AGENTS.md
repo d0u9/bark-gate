@@ -146,11 +146,121 @@ Only `_test.go` files may import `barktest`, from any package.
 
 - Review your own diff for duplication before committing.
 
-### Tests and refactoring
+### Model integrity — mandatory
 
-- Guard mechanically checkable rules with tests, not prose alone.
-- Before moving code, lock its behavior with tests and keep those tests
-  unchanged through the refactor.
+The same failures keep coming back: a rule decided again by each caller, two
+independent facts carried by one flag, derived data written into authored
+data, and a new kind of thing that one consumer forgets. These rules prevent
+them. A change that cannot keep a rule stops and says so rather than adding a
+special case.
+
+- **One source of truth.** What the operator writes in the config is the
+  truth. Everything that can be computed from it is computed, never written a
+  second time.
+- **One owner per fact.** A fact is computed by one function or method in the
+  package that owns it. Callers never rebuild it from a local copy, closure or
+  loop. If two packages need it, it moves down to its owner; a caller that
+  needs a variant gives the owner a parameter.
+- **Kinds go behind an abstraction.** When several kinds share a behavior,
+  the owning package defines one interface and one registry of its
+  implementations. Generic code iterates the registry; it never switches on
+  the kind or reads each kind's own fields. Adding a kind is one
+  implementation plus one registry entry, so a forgotten case fails to build
+  or fails a test.
+- **Authored data stays authored.** Types that hold what the operator wrote
+  hold only that, plus parse bookkeeping. Nothing writes into them after
+  loading. Derived facts live in derived values and are read through them.
+- **Every reference is declared once.** A field that names another object
+  (for example an audience in an ACL or in `notify`) is a reference kind.
+  Resolving and validating it go through that one declaration, which also
+  knows where the reference sits in the config. A new reference kind ships
+  with a test.
+- **One property per flag.** A declaration that would answer two independent
+  questions is split before the second meaning is added.
+- **One shape per concept.** Wherever a concept is exposed (an API, a log
+  record, `-check` output), it has one type. A new accessor for a concept that
+  already exists returns the existing type.
+- **One kind of thing per collection.** A collection never mixes kinds that
+  callers must tell apart by field values; each kind gets its own type and
+  collection.
+- **Validation reports; it does not re-derive.** Checking reads resolved and
+  derived results and reports problems. It does not parse or compute a second
+  time. One function owns "what is wrong with this input", and every command
+  that refuses bad input (startup and `-check`) calls it.
+
+### Patterns
+
+Each pattern is introduced only once a second kind or a second caller exists;
+with one, a plain function is enough.
+
+- *Pipeline of immutable stages.* Load the config, resolve references once,
+  derive values, assemble dependencies, run. Each stage reads the previous
+  stage's result and returns a new value; no stage edits what an earlier
+  stage returned. A stage that needs a modified copy asks the type's owner for
+  one deep copy, never copies parts by hand.
+- *Strategy with a registry*, for behavior that varies by kind: one interface
+  in the owning package, one file per implementation, one registry that is
+  the only list of them.
+- *Adapter*, for several ways of writing one fact: each form becomes the same
+  record through one constructor, and nothing downstream sees which form it
+  was.
+- *Read model with query methods.* A derived value answers questions through
+  methods. A caller with a new question adds a method; it does not scan the
+  value's collections itself.
+- *Value objects with one constructor.* Small values compare by value. A
+  value with invariants is built by one constructor, never assembled field by
+  field at call sites.
+- *Single source for side effects.* Writing a file or a record goes through
+  one function per effect that owns its safety (atomic replacement, no
+  overwrite, permissions); nothing else writes that kind of thing directly.
+
+## Changing code
+
+- **Look before writing — mandatory.** Before writing a helper or a loop,
+  search the Go standard library first (`slices`, `maps`, `strings`, `cmp`,
+  `os.CopyFS` …), then this repository, then `gopkg.in/yaml.v3`, and use what
+  exists. A hand-written version of something one of them already has is not
+  written, even once. A helper two packages need lives once, in the lowest
+  package that owns its concern.
+- **Lock behavior before moving code.** Write characterization tests against
+  the current code, in a commit of their own, and keep them unchanged through
+  the refactor.
+- **Golden files change only on purpose.** An update is explicit, and its
+  commit says why each changed file changed. A golden file nothing produces
+  any more is an error. Golden files contain invented data only.
+- **Functions stay short.** A function is at most 60 lines, unless it is one
+  flat table. Longer work is split into named steps that each do one thing.
+- **Formats change in place.** Before 1.0, config and other formats change in
+  place: the release notes and README say what changed, and no compatibility
+  shim keeps the old form working.
+- **Scope.** Keep changes scoped; add focused tests with invented data for
+  changed behavior; update examples and their tests when formats change.
+- Run `go vet ./...`, `gofmt -l .` and `go test -race ./...` before every
+  commit.
+
+## Guards and known violations
+
+- **Guard what can be checked.** A rule a test can enforce (which packages may
+  import which, which names may appear where, which fields a type may hold,
+  how long a function may be) gets that test. Prose alone is for what no test
+  can see.
+- **Guards only get stricter.** Code moves to satisfy a guard; the guard is
+  never loosened to let code pass. A guard over existing debt keeps an
+  allowlist that may only shrink.
+- **Name guards where they exist.** A rule says which test guards it; a rule
+  without a guard says nothing, and a missing guard is not permission.
+  Existing guards: `internal/boundary` (dependency direction, no `net/http`
+  in domain packages), the `go.mod` test (dependencies), `barktest`'s
+  capturing logger (no secrets in output).
+- **Known violations are listed, not copied.** Code that predates a rule is
+  listed below. Do not copy or extend it. Remove each line in the change that
+  fixes it.
+
+### Known violations
+
+- `internal/config/config.go` `Load` is 162 lines (limit 60).
+- `cmd/bark-gate/main.go` `run` is 87 lines (limit 60).
+- The function length limit has no guard test yet.
 
 ## Security invariants — mandatory
 
@@ -249,3 +359,25 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o dist/bark-gate_linux_arm64 ./c
 - Add focused synthetic tests for changed behavior. Tests use `httptest` for
   bark-server; no real networks, credentials or deployments.
 - Do not install or deploy anything to test a change.
+
+## Token economy
+
+Every token read or written costs the same budget as the work. Spend it on the
+task.
+
+- **Find, then read.** Locate code with a search, then read only the lines the
+  change needs. Read a whole file only when the change touches most of it.
+- **Read once.** Do not read a file again that is already in context, nor
+  after editing it: a failed edit reports itself.
+- **Keep command output short.** Filter, count or tail long output. Quote only
+  the line of an error that decides the fix.
+- **Batch.** Independent tool calls go together in one step.
+- **Delegate wide searches.** When an answer needs many files but only the
+  conclusion, hand the search to a subagent where one exists, and keep only
+  its summary.
+- **Answer first.** Start with the result. No preamble, no repeating the
+  request, no narrating tool calls, no pasting code that was just written or
+  did not change; cite paths and lines instead. Explanation the user asks for
+  is given in full.
+- **Stop when done.** No unrequested extras or lists of alternatives. Name a
+  follow-up in one line.
