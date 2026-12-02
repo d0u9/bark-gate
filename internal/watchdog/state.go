@@ -19,31 +19,44 @@ type record struct {
 	Pending  []alert   `json:"pending,omitempty"`
 }
 
-// checkDir fails if the state file's directory does not exist, so a wrong
-// path stops startup instead of failing every save.
-func checkDir(file string) error {
-	if fi, err := os.Stat(filepath.Dir(file)); err != nil || !fi.IsDir() {
-		return fmt.Errorf("watchdog.state_file: directory %s does not exist", filepath.Dir(file))
+// CheckStateFile reports what stops file from serving as the state file:
+// its directory must exist and accept new files, and the file, if present,
+// must be readable. A corrupt file is only logged. Startup and -check both
+// run these checks; they leave no file behind. An empty file is not checked.
+func CheckStateFile(file string, log *slog.Logger) error {
+	if file == "" {
+		return nil
 	}
-	return nil
+	_, err := openState(file, log)
+	return err
 }
 
-// readState reads the state file. A missing file is no state; an unreadable
-// or corrupt one is logged and treated as no state.
-func readState(file string, log *slog.Logger) map[string]record {
+// openState runs the CheckStateFile checks and returns the saved state. A
+// missing file is no state; a corrupt one is logged and treated as no state.
+func openState(file string, log *slog.Logger) (map[string]record, error) {
+	dir := filepath.Dir(file)
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return nil, fmt.Errorf("watchdog.state_file: directory %s does not exist", dir)
+	}
+	probe, err := os.CreateTemp(dir, filepath.Base(file)+".tmp-*")
+	if err != nil {
+		return nil, fmt.Errorf("watchdog.state_file: directory %s is not writable", dir)
+	}
+	probe.Close()
+	os.Remove(probe.Name())
 	data, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	var saved map[string]record
-	if err == nil {
-		err = json.Unmarshal(data, &saved)
+		return nil, nil
 	}
 	if err != nil {
-		log.Warn("watchdog state unreadable, starting without it")
-		return nil
+		return nil, fmt.Errorf("watchdog.state_file: %s is not readable", file)
 	}
-	return saved
+	var saved map[string]record
+	if json.Unmarshal(data, &saved) != nil {
+		log.Warn("watchdog state unreadable, starting without it")
+		return nil, nil
+	}
+	return saved, nil
 }
 
 // save writes the state file if the state changed since the last save. A

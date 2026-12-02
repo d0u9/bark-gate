@@ -73,7 +73,7 @@ type Watchdog struct {
 // New starts watching targets. Every target counts as having sent a
 // heartbeat at start, so the grace period equals its timeout; a target the
 // state file records as lost stays lost until its next heartbeat. The only
-// error is a state file whose directory does not exist.
+// errors are those of CheckStateFile.
 func New(targets []Target, sender push.Sender, start time.Time, opt Options) (*Watchdog, error) {
 	w := &Watchdog{sender: sender, log: opt.Logger, file: opt.StateFile, start: start, targets: map[string]*state{}}
 	if w.log == nil {
@@ -85,10 +85,11 @@ func New(targets []Target, sender push.Sender, start time.Time, opt Options) (*W
 	if w.file == "" {
 		return w, nil
 	}
-	if err := checkDir(w.file); err != nil {
+	saved, err := openState(w.file, w.log)
+	if err != nil {
 		return nil, err
 	}
-	w.restore(readState(w.file, w.log))
+	w.restore(saved)
 	w.dirty = true // the first check drops removed principals from the file
 	return w, nil
 }

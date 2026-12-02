@@ -69,6 +69,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if exposed {
 			fmt.Fprintln(stderr, "bark-gate: warning: "+exposedConfig)
 		}
+		if err := watchdog.CheckStateFile(cfg.StateFile, slog.New(slog.NewTextHandler(stderr, nil))); err != nil {
+			fmt.Fprintf(stderr, "bark-gate: %v\n", err)
+			return 1
+		}
 		fmt.Fprintln(stdout, "configuration ok")
 		return 0
 	}

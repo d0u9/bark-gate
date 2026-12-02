@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -189,5 +190,48 @@ func TestStateDirectoryMustExist(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "missing", "watchdog.json")
 	if _, err := New([]Target{target}, &barktest.Sender{}, t0, Options{StateFile: file}); err == nil {
 		t.Error("missing directory accepted")
+	}
+}
+
+// CheckStateFile is what -check and startup run (spec §5, §7).
+func TestCheckStateFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission checks do not apply to root")
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "watchdog.json")
+	logger, log := barktest.NewLog(t)
+	if err := CheckStateFile("", logger); err != nil {
+		t.Errorf("no state file: %v", err)
+	}
+	missing := filepath.Join(dir, "missing", "watchdog.json")
+	if err := CheckStateFile(missing, logger); err == nil || !strings.Contains(err.Error(), filepath.Dir(missing)) {
+		t.Errorf("missing directory: %v", err)
+	}
+	if err := CheckStateFile(file, logger); err != nil {
+		t.Errorf("writable directory, no file: %v", err)
+	}
+	if err := os.WriteFile(file, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckStateFile(file, logger); err != nil || len(log.Lines(t)) != 1 {
+		t.Errorf("corrupt file: %v, log %q", err, log.String())
+	}
+	if err := os.Chmod(file, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckStateFile(file, logger); err == nil || !strings.Contains(err.Error(), file) {
+		t.Errorf("unreadable file: %v", err)
+	}
+	os.Remove(file)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	if err := CheckStateFile(file, logger); err == nil || !strings.Contains(err.Error(), "not writable") {
+		t.Errorf("read-only directory: %v", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("files left behind: %v", entries)
 	}
 }

@@ -90,7 +90,8 @@ bark-gate -version
 ```
 
 `-check` validates the config without starting the server; the exit code
-reports the result.
+reports the result. With `watchdog.state_file` set, it also checks that the
+directory exists and is writable and that an existing state file is readable.
 
 ## Concepts
 
@@ -353,8 +354,9 @@ which alerts are still queued:
   after the restart sends `restored`.
 - Alerts queued during an upstream outage are sent after the restart.
 - Removed principals are dropped from the file at the first check.
-- A missing directory stops startup. A missing file means no saved state. An
-  unreadable or corrupt file is logged as a warning and treated as missing.
+- A missing or read-only directory, or a state file that cannot be read,
+  stops startup and fails `-check`. A missing file means no saved state. A
+  corrupt file is logged as a warning and treated as missing.
 - The file is replaced atomically through a temporary file next to it, named
   after it with a `.tmp-` suffix, so its directory must be writable. A failed
   save is logged and retried at the next check.

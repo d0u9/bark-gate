@@ -190,6 +190,16 @@ func TestRun(t *testing.T) {
 	if err := os.Chmod(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// -check fails on a state file whose directory is missing, naming it.
+	missing := filepath.Join(dir, "missing", "watchdog.json")
+	withState := filepath.Join(dir, "state.yaml")
+	if err := os.WriteFile(withState, []byte(fake+"watchdog:\n  state_file: "+missing+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	errOut.Reset()
+	if code := run(context.Background(), []string{"-check", "-config", withState}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), filepath.Dir(missing)) {
+		t.Errorf("-check of a missing state directory: %d %q", code, errOut.String())
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(200*time.Millisecond, cancel)

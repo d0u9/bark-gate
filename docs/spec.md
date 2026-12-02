@@ -249,9 +249,12 @@ anyone noticing.
     Healthy principals start their grace period as above. Saved principals
     that are no longer configured are dropped and removed from the file at
     the first check.
-  - A missing file is no saved state. An unreadable or invalid file is logged
-    at WARN and treated as missing; startup continues. A missing directory
-    refuses startup.
+  - A missing file is no saved state. An invalid file is logged at WARN and
+    treated as missing; startup continues. Startup and `-check` both refuse
+    a directory that is missing, is not a directory or does not accept new
+    files (checked by creating and removing a temporary file), and a file
+    that exists but cannot be read; the error names the path. Neither
+    creates the directory.
   - The file is written only after a check that changed the state, by writing
     a temporary file in the same directory (named after the state file with a
     `.tmp-` suffix, mode 0600), syncing it and renaming it over the state file.
@@ -413,7 +416,8 @@ item and the key, but never prints a secret value.
   `app.rate` follows the `rate` format (§8) and defaults to `30/min`.
 - Each `limits` value must be a positive integer.
 - `watchdog.state_file` is optional; empty or absent keeps watchdog state in
-  memory only. Its directory must exist at startup.
+  memory only. Its directory must exist and be writable, and an existing
+  file must be readable; `-check` checks this too (§5).
 - Every file bark-gate writes at run time has its path, or its directory, set
   in the config; there are no fixed runtime paths.
 - Unknown keys are an error, so typos are never silently ignored.
@@ -551,8 +555,9 @@ item and the key, but never prints a secret value.
   - The grace period after a restart;
   - With a state file: lost survives a restart and recovers on the first
     heartbeat; queued alerts survive a restart; a corrupt file logs a warning
-    and starts fresh; a removed principal is dropped; a missing directory
-    refuses startup;
+    and starts fresh; a removed principal is dropped; a missing or read-only
+    directory and an unreadable file fail startup and `-check`, which leaves
+    no file behind;
   - One log line per state change, without device keys;
   - Device key deduplication when sending to several audiences.
 - **Rate limiting**: over the quota returns 429; heartbeat and push are counted
