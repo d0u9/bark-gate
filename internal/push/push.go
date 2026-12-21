@@ -15,6 +15,27 @@ type Sender interface {
 	Send(ctx context.Context, deviceKeys []string, m Message) error
 }
 
+// Delivery identifies a set of recipients that share a title marker.
+type Delivery struct {
+	Keys   []string
+	Prefix string
+}
+
+// SendDeliveries reports partial delivery if any recipient accepted an alert.
+func SendDeliveries(ctx context.Context, sender Sender, deliveries []Delivery, m Message) error {
+	var failures error
+	delivered := false
+	for _, delivery := range deliveries {
+		err := sender.Send(ctx, delivery.Keys, m.WithTitlePrefix(delivery.Prefix))
+		delivered = delivered || err == nil || errors.Is(err, ErrPartial)
+		failures = errors.Join(failures, err)
+	}
+	if failures != nil && delivered {
+		return errors.Join(ErrPartial, failures)
+	}
+	return failures
+}
+
 // ErrPartial marks a send that reached some device keys but not all.
 var ErrPartial = errors.New("some device keys rejected the push")
 
@@ -23,6 +44,18 @@ var ErrPartial = errors.New("some device keys rejected the push")
 type Message struct {
 	Title, Subtitle, Body string
 	Set                   Set
+}
+
+// WithTitlePrefix applies a configured marker without changing sender content.
+func (m Message) WithTitlePrefix(prefix string) Message {
+	if prefix != "" {
+		if m.Title == "" {
+			m.Title = prefix
+		} else {
+			m.Title = prefix + " " + m.Title
+		}
+	}
+	return m
 }
 
 // Limits are the maximum field sizes in UTF-8 bytes.

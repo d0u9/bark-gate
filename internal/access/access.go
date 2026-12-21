@@ -115,6 +115,30 @@ func (d *Directory) Heartbeat(c Credential) (g Grant, ok bool) {
 	return Grant{Principal: p.Name}, true
 }
 
+// Deliveries groups recipients by marker and keeps the first audience for a shared key.
+func (d *Directory) Deliveries(audiences []string, prefixes map[string]string) []push.Delivery {
+	var deliveries []push.Delivery
+	byPrefix := map[string]int{}
+	seen := map[string]bool{}
+	for _, audience := range audiences {
+		prefix := prefixes[audience]
+		for _, key := range d.audiences[audience] {
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			index, ok := byPrefix[prefix]
+			if !ok {
+				index = len(deliveries)
+				byPrefix[prefix] = index
+				deliveries = append(deliveries, push.Delivery{Prefix: prefix})
+			}
+			deliveries[index].Keys = append(deliveries[index].Keys, key)
+		}
+	}
+	return deliveries
+}
+
 // Keys merges the device keys of audiences, dropping duplicates and keeping
 // first-seen order. Unknown audiences contribute nothing.
 func (d *Directory) Keys(audiences ...string) []string {

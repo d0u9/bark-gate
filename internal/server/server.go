@@ -33,15 +33,16 @@ const maxHeader = 64 << 10
 
 // Options are a Server's dependencies.
 type Options struct {
-	Directory *access.Directory
-	Limits    push.Limits
-	Sender    push.Sender
-	Rates     map[string]ratelimit.Rate // by principal; absent means no limit
-	Watchdog  *watchdog.Watchdog
-	Forwarder Forwarder      // App channel upstream (spec §16)
-	AppRate   ratelimit.Rate // App channel global rate; unused while it is disabled
-	Logger    *slog.Logger
-	Now       func() time.Time
+	TitlePrefixes map[string]string
+	Directory     *access.Directory
+	Limits        push.Limits
+	Sender        push.Sender
+	Rates         map[string]ratelimit.Rate // by principal; absent means no limit
+	Watchdog      *watchdog.Watchdog
+	Forwarder     Forwarder      // App channel upstream (spec §16)
+	AppRate       ratelimit.Rate // App channel global rate; unused while it is disabled
+	Logger        *slog.Logger
+	Now           func() time.Time
 }
 
 // Forwarder sends an App channel request to bark-server and returns its
@@ -213,7 +214,7 @@ func (s *Server) push(r *http.Request, audience string) reply {
 	if err != nil {
 		return fail(http.StatusBadRequest)
 	}
-	if s.Sender.Send(r.Context(), grant.Keys, msg) != nil {
+	if s.Sender.Send(r.Context(), grant.Keys, msg.WithTitlePrefix(s.TitlePrefixes[audience])) != nil {
 		return fail(http.StatusBadGateway)
 	}
 	rep.status, rep.body, rep.contentType = http.StatusOK, `{"ok":true}`, "application/json"

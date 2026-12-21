@@ -485,3 +485,20 @@ func TestHeaderLimit(t *testing.T) {
 	}
 	resp.Body.Close()
 }
+
+func TestAudienceTitlePrefix(t *testing.T) {
+	e := newEnv(t)
+	e.srv.TitlePrefixes = map[string]string{"alice": "🔧"}
+	for _, tc := range []struct {
+		path, token, title string
+	}{
+		{"/push/alice", bearer, "🔧 Summary"},
+		{"/push/bob?k=" + urlToken, "", "Summary"},
+	} {
+		w := e.do(t, req{method: "POST", target: tc.path, auth: tc.token, contentType: json_,
+			body: `{"title":"Summary","body":"Details"}`})
+		if msg := e.last().Msg; w.Code != 200 || msg.Title != tc.title || msg.Body != "Details" {
+			t.Errorf("status %d, message %+v", w.Code, msg)
+		}
+	}
+}

@@ -156,6 +156,11 @@ POST /push/<audience>?k=<token>                     # via: url, body as above
     check the size itself. Its payload also carries `aps` keys, `sound`,
     `category`, `thread-id` and every extension field, and JSON escaping can
     grow the text. Larger limits make long pushes fail at APNs with 502.
+- **Audience title markers**: the optional `audience_title_prefixes` map
+  names existing audiences and provides literal title prefixes. The gateway
+  inserts a space before a non-empty title and preserves the subtitle and body.
+  The same rule applies to watchdog notifications. For a watchdog notification
+  with overlapping audiences, the first configured audience for a device wins.
 - **Forced fields**: the `set` in the principal's policy (for example
   `level: timeSensitive`, `group: monitor`) is filled in by bark-gate and cannot
   be overridden by the sender.

@@ -27,14 +27,15 @@ import (
 
 // Config is a validated configuration, made of the domain packages' values.
 type Config struct {
-	Listen     string
-	Upstream   Upstream
-	Limits     push.Limits
-	Directory  *access.Directory
-	Rates      map[string]ratelimit.Rate // by principal; absent means no limit
-	Heartbeats []watchdog.Target
-	AppRate    ratelimit.Rate // the App channel's global rate; zero when disabled
-	StateFile  string         // the watchdog state file; empty keeps state in memory
+	TitlePrefixes map[string]string
+	Listen        string
+	Upstream      Upstream
+	Limits        push.Limits
+	Directory     *access.Directory
+	Rates         map[string]ratelimit.Rate // by principal; absent means no limit
+	Heartbeats    []watchdog.Target
+	AppRate       ratelimit.Rate // the App channel's global rate; zero when disabled
+	StateFile     string         // the watchdog state file; empty keeps state in memory
 
 	placeholders []string // items still holding a documentation placeholder
 }
@@ -58,13 +59,14 @@ type Upstream struct {
 
 // File format. These mirror the YAML, not domain types.
 type file struct {
-	Listen     string
-	Upstream   Upstream
-	Limits     push.Limits
-	Audiences  map[string][]string
-	Principals map[string]principal
-	App        *appSection
-	Watchdog   struct {
+	TitlePrefixes map[string]string `yaml:"audience_title_prefixes"`
+	Listen        string
+	Upstream      Upstream
+	Limits        push.Limits
+	Audiences     map[string][]string
+	Principals    map[string]principal
+	App           *appSection
+	Watchdog      struct {
 		StateFile string `yaml:"state_file"`
 	}
 }
@@ -84,9 +86,11 @@ type principal struct {
 	Set       map[string]string
 	Rate      string
 	Heartbeat *struct {
-		Timeout time.Duration
-		Notify  []string
-		Set     map[string]string
+		Timeout       time.Duration
+		Notify        []string
+		Set           map[string]string
+		LostTitle     string `yaml:"lost_title"`
+		RestoredTitle string `yaml:"restored_title"`
 	}
 }
 
@@ -111,6 +115,10 @@ func Load(r io.Reader) (*Config, error) {
 		StateFile: f.Watchdog.StateFile}}
 	l.checkTop()
 	l.checkAudienceNames()
+	for _, name := range slices.Sorted(maps.Keys(f.TitlePrefixes)) {
+		l.checkAudiences("audience_title_prefixes", []string{name})
+	}
+	l.c.TitlePrefixes = f.TitlePrefixes
 	l.placeholder("upstream.prefix", f.Upstream.Prefix)
 	l.placeholder("upstream.password", f.Upstream.Password)
 	for _, name := range slices.Sorted(maps.Keys(f.Principals)) {
@@ -127,7 +135,11 @@ func Load(r io.Reader) (*Config, error) {
 	}
 	l.c.Directory = d
 	for i := range l.c.Heartbeats {
-		l.c.Heartbeats[i].Keys = d.Keys(l.notify[i]...)
+		if len(f.TitlePrefixes) == 0 {
+			l.c.Heartbeats[i].Keys = d.Keys(l.notify[i]...)
+		} else {
+			l.c.Heartbeats[i].Deliveries = d.Deliveries(l.notify[i], f.TitlePrefixes)
+		}
 	}
 	return l.c, nil
 }
@@ -271,7 +283,7 @@ func (l *loader) addHeartbeat(name, item string) {
 		l.fail(item+".set", "%v", err)
 	}
 	l.c.Heartbeats = append(l.c.Heartbeats, watchdog.Target{Principal: name, Timeout: hb.Timeout,
-		Audiences: hb.Notify, Set: set})
+		Audiences: hb.Notify, Set: set, LostTitle: hb.LostTitle, RestoredTitle: hb.RestoredTitle})
 	l.notify = append(l.notify, hb.Notify)
 }
 

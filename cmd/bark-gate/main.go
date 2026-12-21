@@ -149,14 +149,15 @@ func build(cfg *config.Config, logger *slog.Logger, now func() time.Time) (*serv
 		return nil, nil, err
 	}
 	return server.New(server.Options{
-		Directory: cfg.Directory,
-		Limits:    cfg.Limits,
-		Sender:    sender,
-		Rates:     cfg.Rates,
-		Watchdog:  wd,
-		Forwarder: sender,
-		AppRate:   cfg.AppRate,
-		Logger:    logger,
-		Now:       now,
+		Directory:     cfg.Directory,
+		TitlePrefixes: cfg.TitlePrefixes,
+		Limits:        cfg.Limits,
+		Sender:        sender,
+		Rates:         cfg.Rates,
+		Watchdog:      wd,
+		Forwarder:     sender,
+		AppRate:       cfg.AppRate,
+		Logger:        logger,
+		Now:           now,
 	}), wd, nil
 }

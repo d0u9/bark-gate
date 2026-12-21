@@ -20,11 +20,13 @@ import (
 
 // Target is one principal the watchdog checks.
 type Target struct {
-	Principal string
-	Timeout   time.Duration
-	Audiences []string // notify audience names, for the log
-	Keys      []string // notify device keys, merged and deduplicated
-	Set       push.Set
+	Deliveries               []push.Delivery
+	LostTitle, RestoredTitle string
+	Principal                string
+	Timeout                  time.Duration
+	Audiences                []string // notify audience names, for the log
+	Keys                     []string // notify device keys, merged and deduplicated
+	Set                      push.Set
 }
 
 // Options configure a Watchdog.
@@ -57,6 +59,18 @@ type state struct {
 
 func (s *state) text(a alert) string {
 	return fmt.Sprintf("%s: heartbeat %s, last seen %s", s.Principal, a.word(), a.LastSeen.UTC().Format(time.RFC3339))
+}
+
+func (s *state) message(a alert) push.Message {
+	title := s.RestoredTitle
+	if a.Lost {
+		title = s.LostTitle
+	}
+	body := s.text(a)
+	if title != "" {
+		body = fmt.Sprintf("Timeout: %s\nLast heartbeat: %s", s.Timeout, a.LastSeen.UTC().Format(time.RFC3339))
+	}
+	return push.Message{Title: title, Body: body, Set: s.Set}
 }
 
 // Watchdog holds heartbeat state. It is safe for concurrent use.
@@ -174,7 +188,11 @@ func (w *Watchdog) send(ctx context.Context, s *state) {
 	alerts := slices.Clone(s.pending)
 	w.mu.Unlock()
 	for _, a := range alerts {
-		err := w.sender.Send(ctx, s.Keys, push.Message{Body: s.text(a), Set: s.Set})
+		deliveries := s.Deliveries
+		if len(deliveries) == 0 {
+			deliveries = []push.Delivery{{Keys: s.Keys}}
+		}
+		err := push.SendDeliveries(ctx, w.sender, deliveries, s.message(a))
 		partial := errors.Is(err, push.ErrPartial)
 		w.mu.Lock()
 		switch {

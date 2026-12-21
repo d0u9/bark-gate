@@ -140,6 +140,10 @@ limits:                          # optional; these are the defaults
 watchdog:                        # optional
   state_file: /var/lib/bark-gate/watchdog.json  # optional; omit to keep state in memory only
 
+# Optional: prefix titles sent to a named audience.
+audience_title_prefixes:
+  alice: "🔧"
+
 audiences:
   alice: [EXAMPLEDEVICEKEY1, EXAMPLEDEVICEKEY2]
   bob:   [EXAMPLEDEVICEKEY3]
