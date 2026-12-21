@@ -203,10 +203,12 @@ bark-gate has a built-in heartbeat check and needs no external cron job. The
 problem it solves: an external path that nobody normally uses can break without
 anyone noticing.
 
-- **Configuration**: each principal with `heartbeat` sets two items:
+- **Configuration**: each principal with `heartbeat` sets:
   - `timeout`: after this long without a heartbeat, the principal is lost. Must
     be at least 1 minute.
   - `notify`: which audiences to push to on loss and recovery; may list several.
+  - `lost_title`: optional literal title for the loss alert.
+  - `restored_title`: optional literal title for the recovery alert.
 - **Check interval**: the smaller of 1 minute and `timeout / 4`. Not
   configurable.
 - **Push only on state change**:
@@ -221,13 +223,22 @@ anyone noticing.
   some device keys but rejected others (§6), the alert counts as sent and is
   not repeated; the failure is logged. Retrying would alert the working devices
   again on every check.
-- **Text**: in English; must include the principal name and the time of the last
-  heartbeat, in UTC RFC 3339, for example
+- **Default text**: an alert whose configured title is absent or empty has an
+  English body with the principal name and last heartbeat time in UTC RFC 3339,
+  for example
   `host-a-monitor: heartbeat lost, last seen 2026-01-02T03:04:05Z`. On recovery:
   `host-a-monitor: heartbeat restored, last seen 2026-01-02T04:10:00Z`, where
   the time is the heartbeat that restored it.
+- **Custom text**: a non-empty `lost_title` or `restored_title` becomes the
+  title of its corresponding alert. Its body consists of two lines:
+  `Timeout: 45m0s` (the configured duration, in Go duration format) and
+  `Last heartbeat: 2026-01-02T03:04:05Z` (the last heartbeat time in UTC
+  RFC 3339). The two title settings are independent. On recovery, the time
+  is the heartbeat that restored the principal.
 - **Several audiences**: merge and deduplicate the device keys of those
-  audiences first, then send once.
+  audiences first, then send once per distinct title prefix (§4). For a shared
+  device, use the prefix of the first audience in `notify`. A prefix is also
+  applied to a custom title.
 - **`set`**: watchdog pushes use `heartbeat.set`, configured separately from the
   principal's own push `set`.
 - **Logging**: every state change is logged at INFO with `msg`
@@ -371,6 +382,9 @@ limits:                          # optional; these are the defaults
 watchdog:                        # optional
   state_file: /var/lib/bark-gate/watchdog.json  # optional (§5)
 
+audience_title_prefixes:         # optional (§4)
+  alice: "🔧"
+
 audiences:
   alice: [EXAMPLEDEVICEKEY1, EXAMPLEDEVICEKEY2]
   bob:   [EXAMPLEDEVICEKEY3]
@@ -387,6 +401,8 @@ principals:
       timeout: 45m
       notify: [alice]
       set: {level: timeSensitive, group: monitor}
+      lost_title: "Host A offline"       # optional
+      restored_title: "Host A online"    # optional
   bob-shortcut:
     token: EXAMPLETOKENURL00000000000000000000
     via: url

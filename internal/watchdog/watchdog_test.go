@@ -78,6 +78,66 @@ func TestLostOnceThenRestoredOnce(t *testing.T) {
 	}
 }
 
+func TestCustomAlertTitles(t *testing.T) {
+	const lostDefault = "host-a-monitor: heartbeat lost, last seen 2026-01-02T03:04:05Z"
+	const restoredDefault = "host-a-monitor: heartbeat restored, last seen 2026-01-02T03:16:05Z"
+	const lostCustom = "Timeout: 10m0s\nLast heartbeat: 2026-01-02T03:04:05Z"
+	const restoredCustom = "Timeout: 10m0s\nLast heartbeat: 2026-01-02T03:16:05Z"
+	for _, tc := range []struct {
+		name, lost, restored, lostBody, restoredBody string
+	}{
+		{"neither", "", "", lostDefault, restoredDefault},
+		{"lost only", "Offline", "", lostCustom, restoredDefault},
+		{"restored only", "", "Online", lostDefault, restoredCustom},
+		{"both", "Offline", "Online", lostCustom, restoredCustom},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := target
+			target.LostTitle, target.RestoredTitle = tc.lost, tc.restored
+			f := &barktest.Sender{}
+			w, err := New([]Target{target}, f, t0, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, w, 11*time.Minute)
+			w.Beat(target.Principal, t0.Add(12*time.Minute))
+			check(t, w, 13*time.Minute)
+			want := []barktest.Sent{
+				{Keys: target.Keys, Msg: push.Message{Title: tc.lost, Body: tc.lostBody, Set: target.Set}},
+				{Keys: target.Keys, Msg: push.Message{Title: tc.restored, Body: tc.restoredBody, Set: target.Set}},
+			}
+			if !reflect.DeepEqual(f.All(), want) {
+				t.Errorf("alerts: got %v, want %v", f.All(), want)
+			}
+		})
+	}
+}
+
+func TestCustomAlertTitlesWithAudiencePrefixes(t *testing.T) {
+	target := target
+	target.LostTitle, target.RestoredTitle = "Offline", "Online"
+	target.Keys = nil
+	target.Deliveries = []push.Delivery{
+		{Keys: []string{"EXAMPLEDEVICEKEY1"}, Prefix: "Monitor"},
+		{Keys: []string{"EXAMPLEDEVICEKEY2"}},
+	}
+	f := &barktest.Sender{}
+	w, err := New([]Target{target}, f, t0, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(t, w, 11*time.Minute)
+	w.Beat(target.Principal, t0.Add(12*time.Minute))
+	check(t, w, 13*time.Minute)
+	var titles []string
+	for _, sent := range f.All() {
+		titles = append(titles, sent.Msg.Title)
+	}
+	if want := []string{"Monitor Offline", "Offline", "Monitor Online", "Online"}; !reflect.DeepEqual(titles, want) {
+		t.Errorf("alert titles: got %q, want %q", titles, want)
+	}
+}
+
 func TestFailedAlertIsRetried(t *testing.T) {
 	w, f, log := setupLog(t)
 	f.SetErr(errors.New("upstream: timeout"))

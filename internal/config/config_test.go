@@ -90,6 +90,37 @@ func TestLoadExample(t *testing.T) {
 	if !reflect.DeepEqual(c.Placeholders(), want) {
 		t.Errorf("placeholders %v, want %v", c.Placeholders(), want)
 	}
+	if len(c.Heartbeats) != 1 {
+		t.Fatalf("heartbeat count: %d", len(c.Heartbeats))
+	}
+	hb := c.Heartbeats[0]
+	if hb.LostTitle != "Host A offline" || hb.RestoredTitle != "Host A online" {
+		t.Errorf("alert titles: %q, %q", hb.LostTitle, hb.RestoredTitle)
+	}
+	if want := []push.Delivery{{Keys: []string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2"}, Prefix: "🔧"}}; !reflect.DeepEqual(hb.Deliveries, want) {
+		t.Error("example watchdog deliveries do not match the configured audience prefix")
+	}
+}
+
+func TestLoadHeartbeatTitlesIndependently(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, lost, restored string
+	}{
+		{"lost only", "lost_title: Offline", "Offline", ""},
+		{"restored only", "restored_title: Online", "", "Online"},
+		{"explicit empty", `lost_title: ""` + "\n      " + `restored_title: ""`, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := Load(strings.NewReader(strings.Replace(valid, "timeout: 45m", "timeout: 45m\n      "+tc.config, 1)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			hb := c.Heartbeats[0]
+			if hb.LostTitle != tc.lost || hb.RestoredTitle != tc.restored {
+				t.Errorf("alert titles: %q, %q", hb.LostTitle, hb.RestoredTitle)
+			}
+		})
+	}
 }
 
 // Each case edits the valid config so that one rule fails.

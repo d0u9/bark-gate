@@ -23,6 +23,9 @@ limits:                          # optional; these are the defaults
 watchdog:                        # optional
   state_file: /var/lib/bark-gate/watchdog.json  # optional; omit to keep state in memory only
 
+audience_title_prefixes:         # optional
+  alice: "🔧"
+
 audiences:
   alice: [EXAMPLEDEVICEKEY1, EXAMPLEDEVICEKEY2]
   bob:   [EXAMPLEDEVICEKEY3]
@@ -39,6 +42,8 @@ principals:
       timeout: 45m
       notify: [alice]
       set: {level: timeSensitive, group: monitor}
+      lost_title: "Host A offline"       # optional
+      restored_title: "Host A online"    # optional
   bob-shortcut:
     token: EXAMPLETOKENURL00000000000000000000
     via: url

@@ -160,6 +160,8 @@ principals:
       timeout: 45m
       notify: [alice]
       set: {level: timeSensitive, group: monitor}
+      lost_title: "Host A offline"       # optional
+      restored_title: "Host A online"    # optional
   bob-shortcut:
     token: EXAMPLETOKENURL00000000000000000000
     via: url
@@ -178,6 +180,7 @@ principals:
 | `app.rate` | Global rate limit of the App channel; default `30/min` |
 | `limits.title`, `limits.subtitle`, `limits.body` | Maximum field sizes in UTF-8 bytes |
 | `audiences.<name>` | Device keys of one audience; must not be empty |
+| `audience_title_prefixes.<name>` | Optional literal title prefix for an existing audience |
 | `principals.<name>.token` | The principal's token; at least 22 characters, unique |
 | `principals.<name>.via` | `header` or `url` |
 | `principals.<name>.audiences` | Audiences this principal may push to |
@@ -186,6 +189,8 @@ principals:
 | `principals.<name>.heartbeat.timeout` | Silence longer than this is "lost"; at least `1m` |
 | `principals.<name>.heartbeat.notify` | Audiences alerted on loss and recovery |
 | `principals.<name>.heartbeat.set` | Fields forced onto watchdog alerts |
+| `principals.<name>.heartbeat.lost_title` | Optional title for the loss alert |
+| `principals.<name>.heartbeat.restored_title` | Optional title for the recovery alert |
 | `watchdog.state_file` | Optional. File that keeps watchdog state across restarts; its directory must exist and be writable. Omit to keep state in memory only |
 
 `level` accepts `active`, `timeSensitive` and `passive`; `critical` is accepted
@@ -325,16 +330,25 @@ A path nobody uses can break without anyone noticing. A principal with a
 
 - bark-gate checks every `min(1m, timeout / 4)`.
 - It pushes once when a principal goes silent and once when it comes back; no
-  repeats, no escalation:
+  repeats, no escalation. The default alert bodies are:
   - `host-a-monitor: heartbeat lost, last seen 2026-01-02T03:04:05Z`
   - `host-a-monitor: heartbeat restored, last seen 2026-01-02T04:10:00Z`
+- Set `lost_title` and `restored_title` under a principal's `heartbeat` to
+  customize either alert independently. A non-empty title changes that alert's
+  body to two lines, for example `Timeout: 45m0s` and
+  `Last heartbeat: 2026-01-02T03:04:05Z`. Omit a title or set it to an empty
+  string to retain the default body for that alert. On recovery, the timestamp
+  is the heartbeat that restored the principal.
 - If the alert push fails, the alert is queued and retried on every check
   until it is sent, in order. Alerts can be delayed by an upstream outage, but
   not lost, even if the principal recovers before bark-server does.
 - If bark-server delivers an alert to some devices but rejects others, the
   alert counts as sent and is not repeated; the rejection is logged. Fix the
   stale device key in the config.
-- Alerts to several audiences go out as one push with deduplicated device keys.
+- Alerts to several audiences use deduplicated device keys and one push per
+  distinct audience title prefix. A device in multiple audiences uses the first
+  audience in `notify`. The prefix is applied to the alert title, including a
+  custom title, and is the entire title if the alert has no custom title.
 - Heartbeats and pushes have separate rate limit buckets, both at the
   principal's `rate`.
 
