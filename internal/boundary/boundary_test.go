@@ -1,14 +1,12 @@
 // Package boundary holds tests that guard the repository's structure:
-// the dependency direction between packages (AGENTS.md, "Dependency
+// the dependency direction between packages (docs/development.md, "Dependency
 // direction"), the module's dependencies (spec §11) and function length
-// (AGENTS.md, "Changing code").
+// (docs/development.md, "Changing code"), direct side effects and diagnostics, copied
+// code, data paths in source, language, and the rule files themselves.
 package boundary
 
 import (
 	"encoding/json"
-	"go/parser"
-	"go/token"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -19,7 +17,7 @@ import (
 const module = "github.com/d0u9/bark-gate"
 
 // allowed lists, for each package, the internal packages it may import.
-// Keep in sync with AGENTS.md; change both only with the maintainer's approval.
+// Keep in sync with docs/development.md; change both only with the maintainer's approval.
 var allowed = map[string][]string{
 	"cmd/bark-gate":      nil, // anything
 	"internal/boundary":  {},
@@ -53,42 +51,21 @@ func repoRoot(t *testing.T) string {
 // import paths its files use (tests included).
 func imports(t *testing.T) map[string][]string {
 	t.Helper()
-	root := repoRoot(t)
 	out := map[string][]string{}
-	fset := token.NewFileSet()
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
+	for _, f := range goFiles(t) {
+		if _, ok := out[f.pkg]; !ok {
+			out[f.pkg] = []string{}
 		}
-		if d.IsDir() && path != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata") {
-			return filepath.SkipDir
-		}
-		if d.IsDir() || !strings.HasSuffix(path, ".go") {
-			return nil
-		}
-		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
-		if err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(root, filepath.Dir(path))
-		rel = filepath.ToSlash(rel)
-		if _, ok := out[rel]; !ok {
-			out[rel] = []string{}
-		}
-		for _, imp := range f.Imports {
+		for _, imp := range f.ast.Imports {
 			p := strings.Trim(imp.Path.Value, `"`)
 			if p == testOnly {
-				if !strings.HasSuffix(path, "_test.go") {
-					t.Errorf("%s: only test files may import %s", rel, p)
+				if !f.test {
+					t.Errorf("%s: only test files may import %s", f.path, p)
 				}
 				continue
 			}
-			out[rel] = append(out[rel], p)
+			out[f.pkg] = append(out[f.pkg], p)
 		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	return out
 }
