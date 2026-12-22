@@ -71,7 +71,13 @@ binaries named `bark-gate_<os>_<arch>`:
 - `bark-gate_linux_amd64`, `bark-gate_linux_arm64`
 - `bark-gate_darwin_amd64`, `bark-gate_darwin_arm64`
 
-Tags are `v<version>`. GitHub shows a sha256 digest for each asset.
+Tags are `v<version>`. GitHub shows a sha256 digest for each asset. Releases
+after v0.3.1 also carry a build provenance attestation. To check that this
+repository's CI built a binary, run:
+
+```bash
+gh attestation verify bark-gate_linux_amd64 --repo d0u9/bark-gate
+```
 
 ```bash
 chmod +x bark-gate_linux_amd64

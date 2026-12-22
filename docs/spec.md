@@ -552,6 +552,8 @@ item and the key, but never prints a secret value.
   - Tags are `v<version>`.
   - GitHub records a sha256 digest for each release asset automatically, so no
     separate checksum file is published.
+  - CI signs a build provenance attestation for each asset before it publishes
+    the release; `gh attestation verify` checks it.
   - With this, a generic release downloader can build the asset name from
     `{version}` and `{target}` and install it.
 - CI runs `go vet`, `go test -race`, and cross-compiles all four platforms.
