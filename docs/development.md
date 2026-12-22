@@ -240,7 +240,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o dist/bark-gate_linux_arm64 ./c
 
 - Supported targets: `linux/amd64`, `linux/arm64`, `darwin/amd64`,
   `darwin/arm64`. CI runs vet, staticcheck, race tests and all four
-  cross-compiles.
+  cross-compiles, and fuzzes weekly. Commit the input of a fuzz failure under
+  `testdata/fuzz` with its fix, after checking that it is synthetic.
 - Release assets are bare binaries named `bark-gate_<os>_<arch>`; tags are
   `v<version>`. Downstream tools download by this format, so never change it.
 - A `v*` tag publishes a release with write access, so the repository must

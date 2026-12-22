@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,11 +73,15 @@ func (e env) last() barktest.Sent {
 
 type req struct {
 	method, target, auth, contentType, body string
+	query                                   string // raw query, for one that a target cannot hold
 }
 
 func (e env) do(t *testing.T, q req) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest(q.method, q.target, strings.NewReader(q.body))
+	if q.query != "" {
+		r.URL.RawQuery = q.query
+	}
 	if q.auth != "" {
 		r.Header.Set("Authorization", q.auth)
 	}
@@ -511,4 +516,32 @@ func TestAudienceTitlePrefix(t *testing.T) {
 			t.Errorf("status %d, message %+v", w.Code, msg)
 		}
 	}
+}
+
+// Whatever a client sends, a request must not panic or leak a secret, and one
+// without a valid token must get the denial and send nothing.
+func FuzzRequest(f *testing.F) {
+	f.Add(true, "", bearer, json_, `{"title":"t","body":"b","level":"critical"}`)
+	f.Add(true, "k="+urlToken, "", json_+"; charset=utf-8", `{"body":1}`)
+	f.Add(false, "k="+urlToken+"&title=t&body=%E4%BD%A0", "", "", "")
+	f.Add(false, "k="+urlToken+"&k=x", "Bearer ", "", "")
+	f.Add(true, "k=%zz", bearer, "text/plain", "[")
+	f.Fuzz(func(t *testing.T, post bool, query, auth, contentType, body string) {
+		e := newEnv(t)
+		method := http.MethodGet
+		if post {
+			method = http.MethodPost
+		}
+		values, err := url.ParseQuery(query)
+		hasToken := err == nil && (auth == bearer || slices.Contains(values["k"], urlToken))
+		for _, path := range []string{"/push/alice", "/push/bob", "/heartbeat"} {
+			w := e.do(t, req{method, path, auth, contentType, body, query})
+			if !hasToken && (w.Code != http.StatusNotFound || w.Body.Len() != 0) {
+				t.Errorf("%s without a valid token: %d %q", path, w.Code, w.Body)
+			}
+		}
+		if !hasToken && len(e.sender.All()) != 0 {
+			t.Error("push sent without a valid token")
+		}
+	})
 }

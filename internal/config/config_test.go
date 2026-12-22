@@ -299,3 +299,22 @@ func TestLoadLogLevel(t *testing.T) {
 		}
 	}
 }
+
+// Whatever the file holds, loading must not panic and no error may contain a
+// secret.
+func FuzzLoad(f *testing.F) {
+	f.Add(valid)
+	f.Add("? [SECRETx]\n: 1\n<<: {listen: a}\n")
+	f.Add("SECRETx: &a [*a]\nlisten: !!binary SECRETx\n")
+	f.Fuzz(func(t *testing.T, input string) {
+		_, err := Load(strings.NewReader(input))
+		if err == nil {
+			return
+		}
+		for _, s := range secrets {
+			if strings.Contains(err.Error(), s) {
+				t.Errorf("error contains %s: %q", s, err)
+			}
+		}
+	})
+}

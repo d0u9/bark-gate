@@ -26,6 +26,17 @@ jobs:
       # CI tools only; they are not dependencies of the module.
       - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      # Every run tests the seed inputs; only the weekly run searches for new
+      # ones, so a new finding cannot block a push or a release.
+      - name: Fuzz
+        if: github.event_name == 'schedule'
+        run: |
+          fuzz() {
+            go test -run '^$' -fuzz "^$1\$" -fuzztime 5m "$2" ||
+              { cat "$2"/testdata/fuzz/"$1"/*; exit 1; }
+          }
+          fuzz FuzzLoad ./internal/config
+          fuzz FuzzRequest ./internal/server
       - name: Cross-compile
         env:
           # A v* tag is the release version; any other build is a dev build.
