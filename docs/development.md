@@ -247,7 +247,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o dist/bark-gate_linux_arm64 ./c
   `v<version>`. Downstream tools download by this format, so never change it.
 - A `v*` tag publishes a release with write access, so the repository must
   protect `v*` tags with a ruleset that lets only maintainers create them.
-  Actions in workflows are pinned to commit SHAs; Dependabot proposes updates.
+  Actions in workflows are pinned to commit SHAs.
 - Security reports go through GitHub private vulnerability reporting; see
   [SECURITY.md](../SECURITY.md).
 
