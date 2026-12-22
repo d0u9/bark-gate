@@ -16,7 +16,7 @@ import (
 var t0 = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
 var target = Target{Principal: "host-a-monitor", Timeout: 10 * time.Minute, Audiences: []string{"alice"},
-	Keys: []string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2"}, Set: push.Set{"group": "monitor"}}
+	Deliveries: []push.Delivery{{Keys: []string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2"}}}, Set: push.Set{"group": "monitor"}}
 
 func setup() (*Watchdog, *barktest.Sender) {
 	f := &barktest.Sender{}
@@ -103,8 +103,8 @@ func TestCustomAlertTitles(t *testing.T) {
 			w.Beat(target.Principal, t0.Add(12*time.Minute))
 			check(t, w, 13*time.Minute)
 			want := []barktest.Sent{
-				{Keys: target.Keys, Msg: push.Message{Title: tc.lost, Body: tc.lostBody, Set: target.Set}},
-				{Keys: target.Keys, Msg: push.Message{Title: tc.restored, Body: tc.restoredBody, Set: target.Set}},
+				{Keys: target.Deliveries[0].Keys, Msg: push.Message{Title: tc.lost, Body: tc.lostBody, Set: target.Set}},
+				{Keys: target.Deliveries[0].Keys, Msg: push.Message{Title: tc.restored, Body: tc.restoredBody, Set: target.Set}},
 			}
 			if !reflect.DeepEqual(f.All(), want) {
 				t.Errorf("alerts: got %v, want %v", f.All(), want)
@@ -116,7 +116,6 @@ func TestCustomAlertTitles(t *testing.T) {
 func TestCustomAlertTitlesWithAudiencePrefixes(t *testing.T) {
 	target := target
 	target.LostTitle, target.RestoredTitle = "Offline", "Online"
-	target.Keys = nil
 	target.Deliveries = []push.Delivery{
 		{Keys: []string{"EXAMPLEDEVICEKEY1"}, Prefix: "Monitor"},
 		{Keys: []string{"EXAMPLEDEVICEKEY2"}},

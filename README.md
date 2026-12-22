@@ -137,8 +137,11 @@ limits:                          # optional; these are the defaults
   subtitle: 256
   body: 3072
 
+log:                             # optional
+  level: info                    # optional; debug, info or warn; this is the default
+
 watchdog:                        # optional
-  state_file: /var/lib/bark-gate/watchdog.json  # optional; omit to keep state in memory only
+  state_file: /data/bark-gate/watchdog.json  # optional; omit to keep state in memory only
 
 # Optional: prefix titles sent to a named audience.
 audience_title_prefixes:
@@ -191,6 +194,7 @@ principals:
 | `principals.<name>.heartbeat.set` | Fields forced onto watchdog alerts |
 | `principals.<name>.heartbeat.lost_title` | Optional title for the loss alert |
 | `principals.<name>.heartbeat.restored_title` | Optional title for the recovery alert |
+| `log.level` | Optional. Lowest level logged: `debug`, `info` or `warn`; default `info`. Warnings are always logged. Requests are logged at `info`, failed ones (502) at `warn` |
 | `watchdog.state_file` | Optional. File that keeps watchdog state across restarts; its directory must exist and be writable. Omit to keep state in memory only |
 
 `level` accepts `active`, `timeSensitive` and `passive`; `critical` is accepted
@@ -291,7 +295,7 @@ reveals no configuration.
 | 413 | Request body over 16 KiB |
 | 415 | POST without media type `application/json` |
 | 429 | Rate limit exceeded |
-| 502 (empty) | bark-server failed, timed out, or rejected any device |
+| 502 (empty) | bark-server failed, timed out, or rejected any device; the log record has the reason in `error` |
 
 Every authentication and authorization failure returns the same empty 404,
 whatever the cause: no token, both an `Authorization` header and `k`, an
@@ -364,6 +368,11 @@ removed ones are no longer checked.
 Without `watchdog.state_file`, state lives in memory only: a principal that
 was lost before the restart counts as healthy again, so its `restored` alert
 never comes, and a lost one is reported only after another full `timeout`.
+
+Put the state file on persistent storage, not on the operating-system disk
+(root, `/var`, `/home`) or a container's writable layer, where a reinstall or
+a new container loses it. Check which partition and disk hold the path, and
+record all three. `/data` in the example stands for such storage.
 
 With `watchdog.state_file`, bark-gate saves which principals are lost and
 which alerts are still queued:
@@ -516,7 +525,8 @@ go vet ./...
 go test -race ./...
 ```
 
-See [AGENTS.md](AGENTS.md) for project rules and [docs/spec.md](docs/spec.md)
+See [AGENTS.md](AGENTS.md) and
+[docs/development.md](docs/development.md) for project rules and [docs/spec.md](docs/spec.md)
 for the full v1 specification.
 
 ## Security

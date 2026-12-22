@@ -5,9 +5,11 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -31,18 +33,22 @@ const maxBody = 16 << 10
 // default of 1 MiB would let unauthenticated clients send megabyte tokens.
 const maxHeader = 64 << 10
 
-// Options are a Server's dependencies.
+// The connection timeouts (spec §9) harden the server against slow clients, so
+// they are fixed, not configurable. A request is at most 80 KiB.
+const (
+	readHeaderTimeout = 5 * time.Second
+	readTimeout       = 10 * time.Second
+	writeMargin       = 10 * time.Second // on top of one upstream request
+	idleTimeout       = 60 * time.Second
+)
+
+// Options are a Server's optional settings.
 type Options struct {
-	TitlePrefixes map[string]string
-	Directory     *access.Directory
-	Limits        push.Limits
-	Sender        push.Sender
+	TitlePrefixes map[string]string         // by audience; absent means no prefix
+	Limits        push.Limits               // the zero value means push.DefaultLimits
 	Rates         map[string]ratelimit.Rate // by principal; absent means no limit
-	Watchdog      *watchdog.Watchdog
-	Forwarder     Forwarder      // App channel upstream (spec §16)
-	AppRate       ratelimit.Rate // App channel global rate; unused while it is disabled
-	Logger        *slog.Logger
-	Now           func() time.Time
+	AppRate       ratelimit.Rate            // App channel global rate; zero means no limit
+	Logger        *slog.Logger              // nil discards
 }
 
 // Forwarder sends an App channel request to bark-server and returns its
@@ -51,19 +57,33 @@ type Forwarder interface {
 	Forward(ctx context.Context, path, rawQuery string) (status int, contentType string, body []byte, err error)
 }
 
-// Server handles HTTP requests. Create it with New.
+// Server handles HTTP requests. Create it with New. It is safe for
+// concurrent use.
 type Server struct {
-	Options
+	directory *access.Directory
+	sender    push.Sender
+	watchdog  *watchdog.Watchdog
+	forwarder Forwarder
+	now       func() time.Time
+	opt       Options
 	// Pushes and heartbeats have separate buckets at the same rate (spec §8).
 	pushBuckets, beatBuckets map[string]*ratelimit.Bucket
 	appBucket                *ratelimit.Bucket
 }
 
-// New returns a Server.
-func New(o Options) *Server {
-	s := &Server{Options: o, pushBuckets: map[string]*ratelimit.Bucket{}, beatBuckets: map[string]*ratelimit.Bucket{},
-		appBucket: ratelimit.NewBucket(o.AppRate)}
-	for name, r := range o.Rates {
+// New returns a Server that authorizes with directory, pushes through sender,
+// reports heartbeats to wd and forwards App channel requests (spec §16)
+// through forwarder. now is the clock.
+func New(directory *access.Directory, sender push.Sender, wd *watchdog.Watchdog, forwarder Forwarder,
+	now func() time.Time, opt Options) *Server {
+	if opt.Logger == nil {
+		opt.Logger = slog.New(slog.DiscardHandler)
+	}
+	opt.Limits = cmp.Or(opt.Limits, push.DefaultLimits)
+	s := &Server{directory: directory, sender: sender, watchdog: wd, forwarder: forwarder, now: now, opt: opt,
+		pushBuckets: map[string]*ratelimit.Bucket{}, beatBuckets: map[string]*ratelimit.Bucket{},
+		appBucket: ratelimit.NewBucket(opt.AppRate)}
+	for name, r := range opt.Rates {
 		s.pushBuckets[name] = ratelimit.NewBucket(r)
 		s.beatBuckets[name] = ratelimit.NewBucket(r)
 	}
@@ -77,10 +97,10 @@ func HTTPServer(h http.Handler, upstreamTimeout time.Duration, logger *slog.Logg
 	return &http.Server{
 		Handler:           h,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      upstreamTimeout + 10*time.Second,
-		IdleTimeout:       60 * time.Second,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      upstreamTimeout + writeMargin,
+		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeader,
 	}
 }
@@ -94,13 +114,15 @@ type reply struct {
 	principal   string // empty unless authorized
 	audience    string
 	dropped     int
+	err         error // why bark-server failed, for the log only; set with 502
 }
 
 // denied is the one response for every authentication and ACL failure.
 var denied = reply{status: http.StatusNotFound}
 
+// ServeHTTP answers one request and writes its access log record.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	start := s.Now()
+	start := s.now()
 	var rep reply
 	// The path is logged only for known routes (spec §9). Other paths can hold
 	// secrets: old links call bark-server's /<device_key>/... routes.
@@ -133,12 +155,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h["Content-Type"] = nil // no sniffing: App channel bodies pass unchanged
 	}
 	w.WriteHeader(rep.status)
-	io.WriteString(w, rep.body)
+	if _, err := io.WriteString(w, rep.body); err != nil {
+		// Safe to continue: the client is gone, and the request is done.
+		s.opt.Logger.Debug("response not written", "error", err.Error())
+	}
 
 	// Path only: the query can hold the token and push content.
-	s.Logger.Info("request", "principal", rep.principal, "audience", rep.audience,
+	attrs := []any{"principal", rep.principal, "audience", rep.audience,
 		"method", r.Method, "path", logged, "status", rep.status,
-		"duration_ms", milliseconds(s.Now().Sub(start)), "dropped", rep.dropped)
+		"duration_ms", milliseconds(s.now().Sub(start)), "dropped", rep.dropped}
+	if rep.err != nil {
+		s.opt.Logger.Warn("request", append(attrs, "error", rep.err.Error())...)
+		return
+	}
+	s.opt.Logger.Info("request", attrs...)
 }
 
 // methodAllowed applies the per-via method rules (spec §4).
@@ -170,7 +200,7 @@ func (s *Server) heartbeat(r *http.Request) reply {
 	if !found {
 		return denied
 	}
-	grant, allowed := s.Directory.Heartbeat(cred)
+	grant, allowed := s.directory.Heartbeat(cred)
 	if !allowed {
 		return denied
 	}
@@ -178,10 +208,10 @@ func (s *Server) heartbeat(r *http.Request) reply {
 	switch {
 	case !methodAllowed(r.Method, cred.Via):
 		rep.status = http.StatusMethodNotAllowed
-	case !s.beatBuckets[grant.Principal].Allow(s.Now()):
+	case !s.beatBuckets[grant.Principal].Allow(s.now()):
 		rep.status = http.StatusTooManyRequests
 	default:
-		s.Watchdog.Beat(grant.Principal, s.Now())
+		s.watchdog.Beat(grant.Principal, s.now())
 		rep.status = http.StatusNoContent
 	}
 	return rep
@@ -192,7 +222,7 @@ func (s *Server) push(r *http.Request, audience string) reply {
 	if !found {
 		return denied
 	}
-	grant, allowed := s.Directory.Push(cred, audience)
+	grant, allowed := s.directory.Push(cred, audience)
 	if !allowed {
 		return denied
 	}
@@ -202,19 +232,19 @@ func (s *Server) push(r *http.Request, audience string) reply {
 	if !methodAllowed(r.Method, cred.Via) {
 		return fail(http.StatusMethodNotAllowed)
 	}
-	if !s.pushBuckets[grant.Principal].Allow(s.Now()) {
+	if !s.pushBuckets[grant.Principal].Allow(s.now()) {
 		return fail(http.StatusTooManyRequests)
 	}
 	input, status := decode(r, query)
 	if status != 0 {
 		return fail(status)
 	}
-	msg, dropped, err := push.Build(input, s.Limits, grant.Set)
+	msg, dropped, err := push.Build(input, s.opt.Limits, grant.Set)
 	rep.dropped = dropped
 	if err != nil {
 		return fail(http.StatusBadRequest)
 	}
-	if s.Sender.Send(r.Context(), grant.Keys, msg.WithTitlePrefix(s.TitlePrefixes[audience])) != nil {
+	if rep.err = s.sender.Send(r.Context(), grant.Keys, msg.WithTitlePrefix(s.opt.TitlePrefixes[audience])); rep.err != nil {
 		return fail(http.StatusBadGateway)
 	}
 	rep.status, rep.body, rep.contentType = http.StatusOK, `{"ok":true}`, "application/json"
@@ -266,20 +296,23 @@ func appAllowed(path string) bool {
 // then the global rate, then forwarding with bark-server's response passed
 // through unchanged.
 func (s *Server) app(r *http.Request, key, path string) reply {
-	if !s.Directory.App(key) {
+	if !s.directory.App(key) {
 		return denied
 	}
 	if r.Method != http.MethodGet || !appAllowed(path) {
 		return denied
 	}
-	if !s.appBucket.Allow(s.Now()) {
+	if !s.appBucket.Allow(s.now()) {
 		return reply{status: http.StatusTooManyRequests}
 	}
-	status, contentType, body, err := s.Forwarder.Forward(r.Context(), path, r.URL.RawQuery)
+	status, contentType, body, err := s.forwarder.Forward(r.Context(), path, r.URL.RawQuery)
 	// Only final status codes pass through: WriteHeader panics outside
 	// 100-999, and a 1xx would not end the response.
-	if err != nil || status < 200 || status > 599 {
-		return reply{status: http.StatusBadGateway}
+	if err == nil && (status < 200 || status > 599) {
+		err = fmt.Errorf("upstream: HTTP status %d", status)
+	}
+	if err != nil {
+		return reply{status: http.StatusBadGateway, err: err}
 	}
 	return reply{status: status, contentType: contentType, body: string(body)}
 }

@@ -53,12 +53,11 @@ func newEnv(t *testing.T) env {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	// bob-shortcut's grace period has already run out at now.
 	wd, _ := watchdog.New([]watchdog.Target{{Principal: "bob-shortcut", Timeout: 10 * time.Minute,
-		Keys: []string{"EXAMPLEDEVICEKEY3"}}}, sender, now.Add(-20*time.Minute), watchdog.Options{})
+		Deliveries: []push.Delivery{{Keys: []string{"EXAMPLEDEVICEKEY3"}}}}}, sender, now.Add(-20*time.Minute), watchdog.Options{})
 	forwarder := &barktest.Forwarder{}
-	srv := New(Options{Directory: dir, Limits: push.DefaultLimits, Sender: sender, Logger: logger, Watchdog: wd,
-		Rates:     map[string]ratelimit.Rate{"bob-shortcut": {N: 2, Per: time.Minute}},
-		Forwarder: forwarder, AppRate: ratelimit.Rate{N: 2, Per: time.Minute},
-		Now: func() time.Time { return now }})
+	srv := New(dir, sender, wd, forwarder, func() time.Time { return now }, Options{Logger: logger,
+		Rates:   map[string]ratelimit.Rate{"bob-shortcut": {N: 2, Per: time.Minute}},
+		AppRate: ratelimit.Rate{N: 2, Per: time.Minute}})
 	return env{srv, sender, forwarder, capture}
 }
 
@@ -252,13 +251,23 @@ func TestErrorStatuses(t *testing.T) {
 	}
 }
 
+// checkFailureLogged checks that the only record is a WARN with the reason.
+func checkFailureLogged(t *testing.T, e env) {
+	t.Helper()
+	lines := e.log.Lines(t)
+	if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["msg"] != "request" || lines[0]["error"] != "upstream: timeout" {
+		t.Errorf("log %v, want one WARN request with the error", lines)
+	}
+}
+
 func TestUpstreamFailure(t *testing.T) {
 	e := newEnv(t)
-	e.sender.SetErr(errors.New("upstream: SECRET"))
+	e.sender.SetErr(errors.New("upstream: timeout"))
 	w := e.do(t, req{method: "POST", target: "/push/alice", auth: bearer, contentType: json_, body: `{"body":"b"}`})
 	if w.Code != 502 || w.Body.Len() != 0 || w.Header().Get("Content-Type") != "" {
 		t.Errorf("got %d %v %q", w.Code, w.Header(), w.Body)
 	}
+	checkFailureLogged(t, e)
 }
 
 func TestRateLimit(t *testing.T) {
@@ -308,7 +317,7 @@ func TestHeartbeat(t *testing.T) {
 		t.Errorf("PUT: got %d", w.Code)
 	}
 	// The beat reached the watchdog: no lost alert although the grace period is over.
-	if e.srv.Watchdog.Check(context.Background(), e.srv.Now()); e.last().Keys != nil {
+	if e.srv.watchdog.Check(context.Background(), e.srv.now()); e.last().Keys != nil {
 		t.Errorf("alert sent after heartbeat: %v", e.last().Keys)
 	}
 	if l := e.log.Lines(t)[0]; l["principal"] != "bob-shortcut" || l["path"] != "/heartbeat" || l["status"] != 204.0 {
@@ -318,7 +327,7 @@ func TestHeartbeat(t *testing.T) {
 
 func TestHeartbeatNotSeenWithoutBeat(t *testing.T) {
 	e := newEnv(t)
-	if e.srv.Watchdog.Check(context.Background(), e.srv.Now()); e.last().Keys == nil {
+	if e.srv.watchdog.Check(context.Background(), e.srv.now()); e.last().Keys == nil {
 		t.Error("no lost alert")
 	}
 }
@@ -377,11 +386,12 @@ func TestApp(t *testing.T) {
 
 func TestAppUpstreamFailure(t *testing.T) {
 	e := newEnv(t)
-	e.forwarder.SetErr(errors.New("upstream: SECRET"))
+	e.forwarder.SetErr(errors.New("upstream: timeout"))
 	w := e.do(t, req{method: "GET", target: "/app/" + appKey + "/ping"})
 	if w.Code != 502 || w.Body.Len() != 0 || w.Header().Get("Content-Type") != "" {
 		t.Errorf("got %d %v %q", w.Code, w.Header(), w.Body)
 	}
+	checkFailureLogged(t, e)
 }
 
 func TestAppDisabled(t *testing.T) {
@@ -391,7 +401,7 @@ func TestAppDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.srv.Directory = disabled
+	e.srv.directory = disabled
 	for _, target := range []string{"/app//ping", "/app/" + appKey + "/ping"} {
 		w := e.do(t, req{method: "GET", target: target})
 		if w.Code != ref.Code || w.Body.Len() != 0 || !reflect.DeepEqual(w.Header(), ref.Header()) {
@@ -488,7 +498,7 @@ func TestHeaderLimit(t *testing.T) {
 
 func TestAudienceTitlePrefix(t *testing.T) {
 	e := newEnv(t)
-	e.srv.TitlePrefixes = map[string]string{"alice": "🔧"}
+	e.srv.opt.TitlePrefixes = map[string]string{"alice": "🔧"}
 	for _, tc := range []struct {
 		path, token, title string
 	}{

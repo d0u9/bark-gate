@@ -37,7 +37,7 @@ func TestProxyIgnored(t *testing.T) {
 	// Go never proxies loopback addresses, but 0.0.0.0 is not one; it still
 	// reaches the local fake bark-server.
 	url := strings.Replace(bark.URL, "127.0.0.1", "0.0.0.0", 1)
-	if err := New(url, prefix, "", "", time.Second).Send(context.Background(), keys[:1], push.Message{Body: "b"}); err != nil {
+	if err := New(url, time.Second, Options{Prefix: prefix}).Send(context.Background(), keys[:1], push.Message{Body: "b"}); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(bark.Requests()); n != 1 || proxyHits.Load() != 0 {

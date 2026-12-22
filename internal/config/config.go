@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/url"
 	"regexp"
@@ -36,6 +37,7 @@ type Config struct {
 	Heartbeats    []watchdog.Target
 	AppRate       ratelimit.Rate // the App channel's global rate; zero when disabled
 	StateFile     string         // the watchdog state file; empty keeps state in memory
+	LogLevel      slog.Level     // the lowest level logged; info by default
 
 	placeholders []string // items still holding a documentation placeholder
 }
@@ -69,6 +71,7 @@ type file struct {
 	Watchdog      struct {
 		StateFile string `yaml:"state_file"`
 	}
+	Log struct{ Level string }
 }
 
 type appSection struct {
@@ -103,7 +106,14 @@ var (
 	lineNumber   = regexp.MustCompile(`line (\d+)`)
 )
 
+// minTokenLen is about 128 bits of random base64url (spec §7). It is a
+// security floor, so it is not configurable.
 const minTokenLen = 22
+
+// logLevels are the values of log.level; absent means info (spec §7). There is
+// no "error": it would hide warnings the operator must see.
+var logLevels = map[string]slog.Level{"": slog.LevelInfo, "debug": slog.LevelDebug, "info": slog.LevelInfo,
+	"warn": slog.LevelWarn}
 
 // Load reads and validates a configuration. The error lists every problem.
 func Load(r io.Reader) (*Config, error) {
@@ -134,12 +144,8 @@ func Load(r io.Reader) (*Config, error) {
 		return nil, err // names principals or the app key, never a secret
 	}
 	l.c.Directory = d
-	for i := range l.c.Heartbeats {
-		if len(f.TitlePrefixes) == 0 {
-			l.c.Heartbeats[i].Keys = d.Keys(l.notify[i]...)
-		} else {
-			l.c.Heartbeats[i].Deliveries = d.Deliveries(l.notify[i], f.TitlePrefixes)
-		}
+	for i, hb := range l.c.Heartbeats {
+		l.c.Heartbeats[i].Deliveries = d.Deliveries(hb.Audiences, f.TitlePrefixes)
 	}
 	return l.c, nil
 }
@@ -164,7 +170,9 @@ func decode(r io.Reader) (file, error) {
 	// A bare "app:" decodes to nil, like no app at all; it must not disable
 	// the channel silently.
 	var top map[string]any
-	yaml.Unmarshal(data, &top)
+	if err := yaml.Unmarshal(data, &top); err != nil {
+		return file{}, yamlError(err)
+	}
 	if _, present := top["app"]; present && f.App == nil {
 		f.App = &appSection{}
 	}
@@ -178,7 +186,6 @@ type loader struct {
 	c          *Config
 	errs       []error
 	principals []access.Principal
-	notify     [][]string // per entry of c.Heartbeats
 }
 
 func (l *loader) fail(item, format string, args ...any) {
@@ -199,7 +206,7 @@ func (l *loader) checkAudiences(item string, names []string) {
 	}
 }
 
-// checkTop checks listen, upstream and limits.
+// checkTop checks listen, upstream, limits and log.
 func (l *loader) checkTop() {
 	f := l.f
 	if f.Listen == "" {
@@ -223,6 +230,11 @@ func (l *loader) checkTop() {
 	if min(f.Limits.Title, f.Limits.Subtitle, f.Limits.Body) < 1 {
 		l.fail("limits", "values must be positive integers")
 	}
+	level, ok := logLevels[f.Log.Level]
+	if !ok {
+		l.fail("log.level", `must be "debug", "info" or "warn"`)
+	}
+	l.c.LogLevel = level
 }
 
 func (l *loader) checkAudienceNames() {
@@ -284,7 +296,6 @@ func (l *loader) addHeartbeat(name, item string) {
 	}
 	l.c.Heartbeats = append(l.c.Heartbeats, watchdog.Target{Principal: name, Timeout: hb.Timeout,
 		Audiences: hb.Notify, Set: set, LostTitle: hb.LostTitle, RestoredTitle: hb.RestoredTitle})
-	l.notify = append(l.notify, hb.Notify)
 }
 
 // checkSecretReuse rejects a prefix or password that repeats a token or the

@@ -16,7 +16,7 @@ import (
 
 func TestSendWithoutPrefix(t *testing.T) {
 	bark := barktest.NewServer(t, "", "", "")
-	if err := New(bark.URL, "", "", "", time.Second).Send(context.Background(), keys, push.Message{Body: "b"}); err != nil {
+	if err := New(bark.URL, time.Second, Options{}).Send(context.Background(), keys, push.Message{Body: "b"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(bark.Requests()) != 1 {
@@ -27,7 +27,7 @@ func TestSendWithoutPrefix(t *testing.T) {
 func TestForward(t *testing.T) {
 	for _, pfx := range []string{prefix, ""} {
 		bark := barktest.NewServer(t, pfx, user, password)
-		c := New(bark.URL, pfx, user, password, time.Second)
+		c := New(bark.URL, time.Second, Options{Prefix: pfx, User: user, Password: password})
 
 		status, ct, body, err := c.Forward(context.Background(), "ping", "")
 		if err != nil || status != 200 || ct != "application/json" || !strings.Contains(string(body), barktest.Marker) {
@@ -60,7 +60,7 @@ func TestForwardKeepsRawQuery(t *testing.T) {
 	}))
 	defer srv.Close()
 	raw := "key=EXAMPLEDEVICEKEY1&devicetoken=a%2Bb+c&device_type=ios"
-	status, _, _, err := New(srv.URL, prefix, "", "", time.Second).Forward(context.Background(), "register", raw)
+	status, _, _, err := New(srv.URL, time.Second, Options{Prefix: prefix}).Forward(context.Background(), "register", raw)
 	if err != nil || got != raw || status != http.StatusTeapot {
 		t.Errorf("query %q, status %d, err %v", got, status, err)
 	}
@@ -75,12 +75,12 @@ func TestForwardFailures(t *testing.T) {
 	}
 	for name, h := range cases {
 		srv := httptest.NewServer(h)
-		_, _, _, err := New(srv.URL, prefix, user, password, 50*time.Millisecond).Forward(context.Background(), "ping", "key=EXAMPLEDEVICEKEY1")
+		_, _, _, err := New(srv.URL, 50*time.Millisecond, Options{Prefix: prefix, User: user, Password: password}).Forward(context.Background(), "ping", "key=EXAMPLEDEVICEKEY1")
 		srv.Close()
 		checkFailure(t, name, err)
 	}
 	srv := httptest.NewServer(http.NotFoundHandler())
 	srv.Close()
-	_, _, _, err := New(srv.URL, prefix, user, password, time.Second).Forward(context.Background(), "register", "key=EXAMPLEDEVICEKEY1")
+	_, _, _, err := New(srv.URL, time.Second, Options{Prefix: prefix, User: user, Password: password}).Forward(context.Background(), "register", "key=EXAMPLEDEVICEKEY1")
 	checkFailure(t, "connection refused", err)
 }

@@ -77,9 +77,9 @@ func TestDenials(t *testing.T) {
 	}
 }
 
-func TestKeysDeduplicates(t *testing.T) {
-	got := directory(t).Keys("alice", "home", "bob", "nobody")
-	want := []string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2", "EXAMPLEDEVICEKEY3"}
+func TestDeliveriesDeduplicate(t *testing.T) {
+	got := directory(t).Deliveries([]string{"alice", "home", "bob", "nobody"}, nil)
+	want := []push.Delivery{{Keys: []string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2", "EXAMPLEDEVICEKEY3"}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v", got)
 	}

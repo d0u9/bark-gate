@@ -137,7 +137,7 @@ func TestRemovedPrincipalIsDropped(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "watchdog.json")
 	w, _, _ := start(t, file, 0, target)
 	check(t, w, 11*time.Minute)
-	other := Target{Principal: "host-b-monitor", Timeout: 10 * time.Minute, Keys: []string{"EXAMPLEDEVICEKEY3"}}
+	other := Target{Principal: "host-b-monitor", Timeout: 10 * time.Minute, Deliveries: []push.Delivery{{Keys: []string{"EXAMPLEDEVICEKEY3"}}}}
 	w, f, _ := start(t, file, 12*time.Minute, other)
 	w.Beat("host-a-monitor", t0.Add(13*time.Minute))
 	check(t, w, 14*time.Minute)

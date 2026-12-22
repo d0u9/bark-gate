@@ -32,17 +32,23 @@ type Client struct {
 	http           *http.Client
 }
 
-// New returns a client for bark-server at baseURL with url_prefix prefix,
-// which may be empty. user and password enable basic auth when non-empty.
-func New(baseURL, prefix, user, password string, timeout time.Duration) *Client {
+// Options are a Client's optional settings.
+type Options struct {
+	Prefix         string // bark-server's url_prefix; empty means none
+	User, Password string // basic auth, used when User is not empty
+}
+
+// New returns a client for bark-server at baseURL. timeout bounds each
+// request.
+func New(baseURL string, timeout time.Duration, opt Options) *Client {
 	base := strings.TrimRight(baseURL, "/")
-	if prefix != "" {
-		base += "/" + prefix
+	if opt.Prefix != "" {
+		base += "/" + opt.Prefix
 	}
 	return &Client{
 		base:     base,
-		user:     user,
-		password: password,
+		user:     opt.User,
+		password: opt.Password,
 		http: &http.Client{
 			Transport: transport(),
 			Timeout:   timeout,
@@ -81,7 +87,10 @@ func (c *Client) Send(ctx context.Context, deviceKeys []string, m push.Message) 
 	for k, v := range m.Set {
 		payload[k] = v
 	}
-	body, _ := json.Marshal(payload) // strings only; cannot fail
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return errors.New("upstream: encoding the request failed")
+	}
 	resp, err := c.do(ctx, http.MethodPost, "/push", body)
 	if err != nil {
 		return err

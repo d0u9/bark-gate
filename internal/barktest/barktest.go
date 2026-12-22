@@ -134,6 +134,7 @@ type Sender struct {
 	sent []Sent
 }
 
+// Send implements push.Sender.
 func (s *Sender) Send(_ context.Context, keys []string, m push.Message) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -179,12 +180,14 @@ func NewLog(t testing.TB, secrets ...string) (*slog.Logger, *Log) {
 	return slog.New(slog.NewJSONHandler(l, nil)), l
 }
 
+// Write appends handler output; it is safe for concurrent use.
 func (l *Log) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.buf.Write(p)
 }
 
+// String returns everything logged so far.
 func (l *Log) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -218,6 +221,7 @@ type Forwarder struct {
 	body        []byte
 }
 
+// Forward implements server.Forwarder.
 func (f *Forwarder) Forward(_ context.Context, path, rawQuery string) (int, string, []byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

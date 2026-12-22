@@ -65,18 +65,25 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return 1
 	}
+	logger := newLogger(stderr, cfg.LogLevel)
+	if exposed {
+		logger.Warn(exposedConfig)
+	}
 	if *check {
-		if exposed {
-			fmt.Fprintln(stderr, "bark-gate: warning: "+exposedConfig)
-		}
-		if err := watchdog.CheckStateFile(cfg.StateFile, slog.New(slog.NewTextHandler(stderr, nil))); err != nil {
+		if err := watchdog.CheckStateFile(cfg.StateFile, logger); err != nil {
 			fmt.Fprintf(stderr, "bark-gate: %v\n", err)
 			return 1
 		}
 		fmt.Fprintln(stdout, "configuration ok")
 		return 0
 	}
-	return serve(ctx, cfg, exposed, stderr)
+	return serve(ctx, cfg, logger)
+}
+
+// newLogger is the one place that chooses the log backend: one JSON object
+// per line (spec §9), from level up.
+func newLogger(w io.Writer, level slog.Level) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level}))
 }
 
 // load reads the configuration file and reports whether other users can
@@ -87,20 +94,17 @@ func load(path string) (cfg *config.Config, exposed bool, err error) {
 		return nil, false, err
 	}
 	defer f.Close()
-	if fi, statErr := f.Stat(); statErr == nil {
-		exposed = fi.Mode().Perm()&0o077 != 0
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, false, err
 	}
 	cfg, err = config.Load(f)
-	return cfg, exposed, err
+	return cfg, fi.Mode().Perm()&0o077 != 0, err
 }
 
 // serve runs the server and the watchdog until ctx is done or the server
 // stops.
-func serve(ctx context.Context, cfg *config.Config, exposed bool, stderr io.Writer) int {
-	logger := slog.New(slog.NewJSONHandler(stderr, nil))
-	if exposed {
-		logger.Warn(exposedConfig)
-	}
+func serve(ctx context.Context, cfg *config.Config, logger *slog.Logger) int {
 	handler, wd, err := build(cfg, logger, time.Now)
 	if err != nil {
 		logger.Error("startup failed", "error", err.Error())
@@ -143,21 +147,16 @@ func serve(ctx context.Context, cfg *config.Config, exposed bool, stderr io.Writ
 // build assembles the HTTP handler and the watchdog from a configuration.
 func build(cfg *config.Config, logger *slog.Logger, now func() time.Time) (*server.Server, *watchdog.Watchdog, error) {
 	u := cfg.Upstream
-	sender := upstream.New(u.URL, u.Prefix, u.User, u.Password, u.Timeout)
+	sender := upstream.New(u.URL, u.Timeout, upstream.Options{Prefix: u.Prefix, User: u.User, Password: u.Password})
 	wd, err := watchdog.New(cfg.Heartbeats, sender, now(), watchdog.Options{Logger: logger, StateFile: cfg.StateFile})
 	if err != nil {
 		return nil, nil, err
 	}
-	return server.New(server.Options{
-		Directory:     cfg.Directory,
+	return server.New(cfg.Directory, sender, wd, sender, now, server.Options{
 		TitlePrefixes: cfg.TitlePrefixes,
 		Limits:        cfg.Limits,
-		Sender:        sender,
 		Rates:         cfg.Rates,
-		Watchdog:      wd,
-		Forwarder:     sender,
 		AppRate:       cfg.AppRate,
 		Logger:        logger,
-		Now:           now,
 	}), wd, nil
 }

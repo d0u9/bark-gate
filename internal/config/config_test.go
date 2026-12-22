@@ -1,6 +1,7 @@
 package config
 
 import (
+	"log/slog"
 	"os"
 	"reflect"
 	"strings"
@@ -61,7 +62,7 @@ func TestLoadValid(t *testing.T) {
 		t.Errorf("rates: %+v", c.Rates)
 	}
 	want := []watchdog.Target{{Principal: "host-a-monitor", Timeout: 45 * time.Minute, Audiences: []string{"alice", "home"},
-		Keys: []string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2", "EXAMPLEDEVICEKEY3"}, Set: push.Set{"group": "monitor"}}}
+		Deliveries: []push.Delivery{{Keys: []string{"EXAMPLEDEVICEKEY1", "EXAMPLEDEVICEKEY2", "EXAMPLEDEVICEKEY3"}}}, Set: push.Set{"group": "monitor"}}}
 	if !reflect.DeepEqual(c.Heartbeats, want) {
 		t.Errorf("heartbeats: %+v", c.Heartbeats)
 	}
@@ -148,6 +149,8 @@ func TestLoadRejects(t *testing.T) {
 		"timeout bad":           {"timeout: 10s", "timeout: SECRETx", "invalid value"},
 		"user without password": {"password: EXAMPLEPASSWORD0000", "", "upstream:"},
 		"empty password":        {"password: EXAMPLEPASSWORD0000", `password: ""`, "upstream:"},
+		"log level":             {"limits:", "log: {level: SECRET}\nlimits:", "log.level:"},
+		"log level error":       {"limits:", "log: {level: error}\nlimits:", "log.level:"},
 		"limit zero":            {"body: 1000", "body: 0", "limits:"},
 		"limit not int":         {"body: 1000", "body: SECRETx", "invalid value"},
 		"audience name":         {"alice: [", "Alice: [", "audiences.<invalid name>:"},
@@ -282,8 +285,16 @@ func TestLoadStateFile(t *testing.T) {
 	if err != nil || c.StateFile != "" {
 		t.Fatalf("default: %q %v", c.StateFile, err)
 	}
-	c, err = Load(strings.NewReader(valid + "watchdog:\n  state_file: /var/lib/bark-gate/watchdog.json\n"))
-	if err != nil || c.StateFile != "/var/lib/bark-gate/watchdog.json" {
+	c, err = Load(strings.NewReader(valid + "watchdog:\n  state_file: /data/bark-gate/watchdog.json\n"))
+	if err != nil || c.StateFile != "/data/bark-gate/watchdog.json" {
 		t.Errorf("set: %q %v", c.StateFile, err)
+	}
+}
+
+func TestLoadLogLevel(t *testing.T) {
+	for text, want := range map[string]slog.Level{"": slog.LevelInfo, "log:\n  level: warn\n": slog.LevelWarn} {
+		if c, err := Load(strings.NewReader(valid + text)); err != nil || c.LogLevel != want {
+			t.Errorf("%q: %v, want level %v", text, err, want)
+		}
 	}
 }

@@ -379,8 +379,11 @@ limits:                          # optional; these are the defaults
   subtitle: 256
   body: 3072
 
+log:                             # optional
+  level: info                    # optional; debug, info or warn; this is the default
+
 watchdog:                        # optional
-  state_file: /var/lib/bark-gate/watchdog.json  # optional (§5)
+  state_file: /data/bark-gate/watchdog.json  # optional (§5)
 
 audience_title_prefixes:         # optional (§4)
   alice: "🔧"
@@ -436,6 +439,8 @@ item and the key, but never prints a secret value.
   from every principal's token.
   `app.rate` follows the `rate` format (§8) and defaults to `30/min`.
 - Each `limits` value must be a positive integer.
+- `log.level` is `debug`, `info` or `warn`; absent means `info`. It cannot be
+  `error`, which would hide warnings such as an exposed config file.
 - `watchdog.state_file` is optional; empty or absent keeps watchdog state in
   memory only. Its directory must exist and be writable, and an existing
   file must be readable; `-check` checks this too (§5).
@@ -468,7 +473,11 @@ item and the key, but never prints a secret value.
 - Do not trust `X-Forwarded-For`. bark-gate makes no decision by IP; source IP
   restrictions belong to the reverse proxy in front.
 - **Logging**
-  - One JSON object per line, written to stderr.
+  - One JSON object per line, written to stderr, from `log.level` (§7) up.
+    Access log records and watchdog state changes are INFO, except that a
+    request answered 502 is WARN and has an `error` field: bark-gate's own
+    description of the failure, such as `upstream: timeout` or
+    `upstream: HTTP status 404`, never text from bark-server.
   - Record: time, principal name, audience name, method, path (without query),
     result status code, duration in milliseconds (`duration_ms`).
   - Log the path only for known routes (`/push/...`, `/heartbeat`,

@@ -103,7 +103,7 @@ func (d *Directory) Push(c Credential, audience string) (g Grant, ok bool) {
 	if p == nil || !slices.Contains(p.Audiences, audience) {
 		return Grant{}, false
 	}
-	return Grant{Principal: p.Name, Set: p.Set, Keys: d.Keys(audience)}, true
+	return Grant{Principal: p.Name, Set: p.Set, Keys: d.keys(audience)}, true
 }
 
 // Heartbeat authorizes a heartbeat. ok is false for every refusal.
@@ -115,7 +115,9 @@ func (d *Directory) Heartbeat(c Credential) (g Grant, ok bool) {
 	return Grant{Principal: p.Name}, true
 }
 
-// Deliveries groups recipients by marker and keeps the first audience for a shared key.
+// Deliveries merges the device keys of audiences into one delivery per title
+// prefix. A key that several audiences share is kept once, for the first of
+// them, and order is first-seen. Unknown audiences contribute nothing.
 func (d *Directory) Deliveries(audiences []string, prefixes map[string]string) []push.Delivery {
 	var deliveries []push.Delivery
 	byPrefix := map[string]int{}
@@ -139,18 +141,11 @@ func (d *Directory) Deliveries(audiences []string, prefixes map[string]string) [
 	return deliveries
 }
 
-// Keys merges the device keys of audiences, dropping duplicates and keeping
-// first-seen order. Unknown audiences contribute nothing.
-func (d *Directory) Keys(audiences ...string) []string {
+// keys returns the deduplicated device keys of one audience.
+func (d *Directory) keys(audience string) []string {
 	var keys []string
-	seen := map[string]bool{}
-	for _, a := range audiences {
-		for _, k := range d.audiences[a] {
-			if !seen[k] {
-				seen[k] = true
-				keys = append(keys, k)
-			}
-		}
+	for _, delivery := range d.Deliveries([]string{audience}, nil) {
+		keys = append(keys, delivery.Keys...)
 	}
 	return keys
 }

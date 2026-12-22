@@ -20,8 +20,11 @@ limits:                          # optional; these are the defaults
   subtitle: 256
   body: 3072
 
+log:                             # optional
+  level: info                    # optional; debug, info or warn; this is the default
+
 watchdog:                        # optional
-  state_file: /var/lib/bark-gate/watchdog.json  # optional; omit to keep state in memory only
+  state_file: /data/bark-gate/watchdog.json  # optional; omit to keep state in memory only
 
 audience_title_prefixes:         # optional
   alice: "🔧"

@@ -210,6 +210,18 @@ func TestRun(t *testing.T) {
 	if !strings.Contains(errOut.String(), `"msg":"listening"`) || !strings.Contains(errOut.String(), `"msg":"stopped"`) {
 		t.Errorf("startup and shutdown not logged: %s", errOut.String())
 	}
+
+	// log.level applies to the running server.
+	quiet := filepath.Join(dir, "quiet.yaml")
+	if err := os.WriteFile(quiet, []byte(fake+"log:\n  level: warn\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel = context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	var quietErr bytes.Buffer
+	if code := run(ctx, []string{"-config", quiet}, &out, &quietErr); code != 0 || quietErr.Len() != 0 {
+		t.Errorf("serve at level warn: exit %d, output %q", code, quietErr.String())
+	}
 	for _, s := range append(secrets, "FAKETOKEN", "FAKEDEVICEKEY", "FAKEPREFIX", "FAKEPASSWORD") {
 		if strings.Contains(out.String()+errOut.String(), s) {
 			t.Errorf("output contains %s", s)

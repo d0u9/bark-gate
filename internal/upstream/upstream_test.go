@@ -29,12 +29,12 @@ var leaks = []string{prefix, password, "EXAMPLEDEVICEKEY", barktest.Marker, "127
 func TestSendRequest(t *testing.T) {
 	bark := barktest.NewServer(t, prefix, user, password)
 	m := push.Message{Title: "t", Subtitle: "s", Body: "b", Set: push.Set{"level": "timeSensitive", "group": "monitor"}}
-	if err := New(bark.URL+"/", prefix, user, password, time.Second).Send(context.Background(), keys, m); err != nil {
+	if err := New(bark.URL+"/", time.Second, Options{Prefix: prefix, User: user, Password: password}).Send(context.Background(), keys, m); err != nil {
 		t.Fatal(err)
 	}
 	// One key is still an array; empty optional fields and absent basic auth are omitted.
 	plain := barktest.NewServer(t, prefix, "", "")
-	if err := New(plain.URL, prefix, "", "", time.Second).Send(context.Background(), keys[:1], push.Message{Body: "b"}); err != nil {
+	if err := New(plain.URL, time.Second, Options{Prefix: prefix}).Send(context.Background(), keys[:1], push.Message{Body: "b"}); err != nil {
 		t.Fatal(err)
 	}
 	got := append(bark.Requests(), plain.Requests()...)
@@ -75,18 +75,18 @@ func TestSendFailures(t *testing.T) {
 	}
 	for name, h := range cases {
 		srv := httptest.NewServer(h)
-		err := New(srv.URL, prefix, user, password, 50*time.Millisecond).Send(context.Background(), keys, push.Message{Body: "b"})
+		err := New(srv.URL, 50*time.Millisecond, Options{Prefix: prefix, User: user, Password: password}).Send(context.Background(), keys, push.Message{Body: "b"})
 		srv.Close()
 		checkFailure(t, name, err)
 	}
 
 	srv := httptest.NewServer(http.NotFoundHandler())
 	srv.Close()
-	checkFailure(t, "connection refused", New(srv.URL, prefix, user, password, time.Second).Send(context.Background(), keys, push.Message{Body: "b"}))
+	checkFailure(t, "connection refused", New(srv.URL, time.Second, Options{Prefix: prefix, User: user, Password: password}).Send(context.Background(), keys, push.Message{Body: "b"}))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	checkFailure(t, "canceled", New("http://192.0.2.1", prefix, user, password, time.Second).Send(ctx, keys, push.Message{Body: "b"}))
+	checkFailure(t, "canceled", New("http://192.0.2.1", time.Second, Options{Prefix: prefix, User: user, Password: password}).Send(ctx, keys, push.Message{Body: "b"}))
 }
 
 func checkFailure(t *testing.T, name string, err error) {
@@ -116,7 +116,7 @@ func TestSendPartial(t *testing.T) {
 		"all rejected":        {[]int{400, 500}, false},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { barktest.Batch(w, tc.codes...) }))
-		err := New(srv.URL, prefix, user, password, time.Second).Send(context.Background(), keys, push.Message{Body: "b"})
+		err := New(srv.URL, time.Second, Options{Prefix: prefix, User: user, Password: password}).Send(context.Background(), keys, push.Message{Body: "b"})
 		srv.Close()
 		checkFailure(t, name, err)
 		if errors.Is(err, push.ErrPartial) != tc.partial {

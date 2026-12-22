@@ -20,13 +20,12 @@ import (
 
 // Target is one principal the watchdog checks.
 type Target struct {
-	Deliveries               []push.Delivery
-	LostTitle, RestoredTitle string
 	Principal                string
 	Timeout                  time.Duration
-	Audiences                []string // notify audience names, for the log
-	Keys                     []string // notify device keys, merged and deduplicated
+	Audiences                []string        // notify audience names, for the log
+	Deliveries               []push.Delivery // notify device keys, merged and deduplicated
 	Set                      push.Set
+	LostTitle, RestoredTitle string // optional alert titles
 }
 
 // Options configure a Watchdog.
@@ -50,6 +49,9 @@ func (a alert) word() string {
 	return "restored"
 }
 
+// lastSeen is the last heartbeat as alerts and logs show it.
+func (a alert) lastSeen() string { return a.LastSeen.UTC().Format(time.RFC3339) }
+
 type state struct {
 	Target
 	last    time.Time
@@ -58,7 +60,7 @@ type state struct {
 }
 
 func (s *state) text(a alert) string {
-	return fmt.Sprintf("%s: heartbeat %s, last seen %s", s.Principal, a.word(), a.LastSeen.UTC().Format(time.RFC3339))
+	return fmt.Sprintf("%s: heartbeat %s, last seen %s", s.Principal, a.word(), a.lastSeen())
 }
 
 func (s *state) message(a alert) push.Message {
@@ -68,7 +70,7 @@ func (s *state) message(a alert) push.Message {
 	}
 	body := s.text(a)
 	if title != "" {
-		body = fmt.Sprintf("Timeout: %s\nLast heartbeat: %s", s.Timeout, a.LastSeen.UTC().Format(time.RFC3339))
+		body = fmt.Sprintf("Timeout: %s\nLast heartbeat: %s", s.Timeout, a.lastSeen())
 	}
 	return push.Message{Title: title, Body: body, Set: s.Set}
 }
@@ -173,7 +175,11 @@ func (w *Watchdog) queue(now time.Time) []*state {
 			s.lost = silent
 			s.pending = append(s.pending, a)
 			w.dirty = true
-			w.log.Info("heartbeat "+a.word(), w.attrs(s, a)...)
+			if a.Lost {
+				w.log.Info("heartbeat lost", w.attrs(s, a)...)
+			} else {
+				w.log.Info("heartbeat restored", w.attrs(s, a)...)
+			}
 		}
 		if len(s.pending) > 0 {
 			jobs = append(jobs, s)
@@ -188,11 +194,7 @@ func (w *Watchdog) send(ctx context.Context, s *state) {
 	alerts := slices.Clone(s.pending)
 	w.mu.Unlock()
 	for _, a := range alerts {
-		deliveries := s.Deliveries
-		if len(deliveries) == 0 {
-			deliveries = []push.Delivery{{Keys: s.Keys}}
-		}
-		err := push.SendDeliveries(ctx, w.sender, deliveries, s.message(a))
+		err := push.SendDeliveries(ctx, w.sender, s.Deliveries, s.message(a))
 		partial := errors.Is(err, push.ErrPartial)
 		w.mu.Lock()
 		switch {
@@ -220,5 +222,5 @@ func (w *Watchdog) send(ctx context.Context, s *state) {
 // attrs are the log fields of an alert. Device keys are never logged.
 func (w *Watchdog) attrs(s *state, a alert) []any {
 	return []any{"principal", s.Principal, "audiences", s.Audiences, "alert", a.word(),
-		"last_seen", a.LastSeen.UTC().Format(time.RFC3339)}
+		"last_seen", a.lastSeen()}
 }

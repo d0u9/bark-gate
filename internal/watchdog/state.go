@@ -38,12 +38,13 @@ func openState(file string, log *slog.Logger) (map[string]record, error) {
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		return nil, fmt.Errorf("watchdog.state_file: directory %s does not exist", dir)
 	}
-	probe, err := os.CreateTemp(dir, filepath.Base(file)+".tmp-*")
+	probe, err := createTemp(file)
 	if err != nil {
 		return nil, fmt.Errorf("watchdog.state_file: directory %s is not writable", dir)
 	}
-	probe.Close()
-	os.Remove(probe.Name())
+	if err := errors.Join(probe.Close(), os.Remove(probe.Name())); err != nil {
+		return nil, fmt.Errorf("watchdog.state_file: removing the test file: %w", err)
+	}
 	data, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -87,22 +88,27 @@ func (w *Watchdog) save() {
 	w.mu.Unlock()
 }
 
+// createTemp creates a new temporary file, mode 0600, next to file.
+func createTemp(file string) (*os.File, error) {
+	return os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".tmp-*")
+}
+
 // writeAtomic replaces file with data through a temporary file in the same
 // directory, so a crash leaves either the old or the new content.
 func writeAtomic(file string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".tmp-*") // mode 0600
+	tmp, err := createTemp(file)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name()) // fails harmlessly after the rename
 	if _, err = tmp.Write(data); err == nil {
 		err = tmp.Sync()
 	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
+	err = errors.Join(err, tmp.Close())
+	if err == nil {
+		err = os.Rename(tmp.Name(), file)
 	}
 	if err != nil {
-		return err
+		return errors.Join(err, os.Remove(tmp.Name()))
 	}
-	return os.Rename(tmp.Name(), file)
+	return nil
 }
