@@ -48,6 +48,25 @@ jobs:
               -o dist/bark-gate_${target%/*}_${target#*/} ./cmd/bark-gate
           done
           test "$(dist/bark-gate_linux_amd64 -version)" = "$VERSION"
+      # Installs the example unit on the throwaway runner, as the README says.
+      # Startup fails if the sandbox blocks the listener or the state file.
+      - name: Start the example systemd unit
+        run: |
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin bark-gate
+          sudo install dist/bark-gate_linux_amd64 /usr/local/bin/bark-gate
+          sudo install -d -o bark-gate -g bark-gate -m 0700 /data/bark-gate
+          sudo install -d /etc/bark-gate
+          # Placeholders are refused, so rename them.
+          sed 's/EXAMPLE/SYNTHETIC/g' examples/config.yaml > "$RUNNER_TEMP/config.yaml"
+          sudo install -o bark-gate -g bark-gate -m 0600 "$RUNNER_TEMP/config.yaml" /etc/bark-gate/config.yaml
+          sudo install -m 0644 examples/bark-gate.service /etc/systemd/system/
+          systemd-analyze verify /etc/systemd/system/bark-gate.service
+          sudo systemctl daemon-reload
+          sudo systemctl start bark-gate
+          curl -fsS --retry 10 --retry-delay 1 --retry-all-errors http://127.0.0.1:8090/healthz ||
+            { sudo journalctl -u bark-gate --no-pager; exit 1; }
+          sudo systemctl stop bark-gate
+          test "$(systemctl show -p Result --value bark-gate)" = success
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:

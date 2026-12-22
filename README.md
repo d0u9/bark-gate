@@ -50,9 +50,9 @@ Bark app ──┘
   container name, not `localhost`. **Never publish bark-server's port**
   (`-p`, `ports:`): published ports listen on every interface and bypass host
   firewalls such as ufw, which exposes bark-server around bark-gate.
-- **Least privilege.** Run bark-gate as its own unprivileged user (for
-  example systemd's `DynamicUser=yes`), with the config owned by that user
-  and mode `0600`. bark-gate needs no root and no capabilities.
+- **Least privilege.** Run bark-gate as its own unprivileged user, with the
+  config owned by that user and mode `0600`. bark-gate needs no root and no
+  capabilities. See [Run with systemd](#run-with-systemd).
 - **One instance.** Rate limits and heartbeat state live in each process. With
   heartbeats enabled, run exactly one instance; otherwise a heartbeat reaches
   only one instance and the others report it lost.
@@ -98,6 +98,43 @@ bark-gate -version
 `-check` validates the config without starting the server; the exit code
 reports the result. With `watchdog.state_file` set, it also checks that the
 directory exists and is writable and that an existing state file is readable.
+
+### Run with systemd
+
+[examples/bark-gate.service](examples/bark-gate.service) runs bark-gate as its
+own user in a sandbox. Adapt its paths, then:
+
+1. Install the binary as `/usr/local/bin/bark-gate`.
+2. Create the user:
+
+   ```bash
+   sudo useradd --system --no-create-home --shell /usr/sbin/nologin bark-gate
+   ```
+
+3. Give it the config, `/etc/bark-gate/config.yaml`:
+
+   ```bash
+   sudo chown bark-gate: /etc/bark-gate/config.yaml
+   sudo chmod 0600 /etc/bark-gate/config.yaml
+   ```
+
+4. With `watchdog.state_file`, create its directory on persistent storage (see
+   [Heartbeat watchdog](#heartbeat-watchdog)). Without it, remove
+   `RequiresMountsFor` and `ReadWritePaths` from the unit.
+
+   ```bash
+   sudo install -d -o bark-gate -g bark-gate -m 0700 /data/bark-gate
+   ```
+
+5. Install the unit as `/etc/systemd/system/bark-gate.service` and start it:
+
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now bark-gate
+   ```
+
+Logs go to the journal: `journalctl -u bark-gate`. After a config change, run
+`sudo systemctl restart bark-gate`.
 
 ## Concepts
 
