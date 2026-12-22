@@ -51,8 +51,10 @@ func TestSendRequest(t *testing.T) {
 func TestSendFailures(t *testing.T) {
 	cases := map[string]http.HandlerFunc{
 		"5xx":          func(w http.ResponseWriter, _ *http.Request) { http.Error(w, barktest.Marker, 500) },
-		"418 bad auth": func(w http.ResponseWriter, _ *http.Request) { http.Error(w, barktest.Marker, 418) },
-		"redirect":     func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/"+barktest.Marker, 307) },
+		"418 bad auth": func(w http.ResponseWriter, _ *http.Request) { http.Error(w, barktest.Marker, http.StatusTeapot) },
+		"redirect": func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/"+barktest.Marker, http.StatusTemporaryRedirect)
+		},
 		"400 envelope": func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(400)
 			fmt.Fprintf(w, `{"code":400,"message":"%s"}`, barktest.Marker)

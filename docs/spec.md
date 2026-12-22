@@ -556,7 +556,8 @@ item and the key, but never prints a secret value.
     the release; `gh attestation verify` checks it.
   - With this, a generic release downloader can build the asset name from
     `{version}` and `{target}` and install it.
-- CI runs `go vet`, `go test -race`, and cross-compiles all four platforms.
+- CI runs `go vet`, `staticcheck`, `go test -race`, and cross-compiles all four
+  platforms.
 - Flags: `bark-gate -config <path>`. Also `bark-gate -check -config <path>`:
   validates the config without starting the server; the exit code tells whether
   it passed.
