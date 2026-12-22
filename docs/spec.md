@@ -217,12 +217,16 @@ anyone noticing.
   - No repeated reminders. v1 has no escalation levels.
 - **No lost alerts on push failure**: each state change queues its alert, and
   the alert stays queued until its push succeeds; queued alerts are sent in
-  order on later checks. During an upstream outage alerts are delayed, never
-  lost, even if the state changes back before bark-server recovers.
+  order on later checks. An alert sent as several pushes, one per title prefix,
+  retries only the pushes that failed. Order holds per title prefix: a failing
+  push does not hold back later alerts to the others. During an upstream outage
+  alerts are delayed, never lost, even if the state changes back before
+  bark-server recovers.
 - **No repeats on partial delivery**: if bark-server delivered the alert to
-  some device keys but rejected others (§6), the alert counts as sent and is
-  not repeated; the failure is logged. Retrying would alert the working devices
-  again on every check.
+  some device keys but rejected others (§6), in one push or across the pushes
+  of one alert, the alert counts as sent and is not repeated; the failure is
+  logged. Repeating a push would alert its working devices again on every
+  check. A push that failed in any other way, such as a timeout, is retried.
 - **Default text**: an alert whose configured title is absent or empty has an
   English body with the principal name and last heartbeat time in UTC RFC 3339,
   for example
@@ -258,11 +262,12 @@ anyone noticing.
   after it, so its restored alert never comes; write this in the README. With
   it, no database is used; one JSON file holds, for each principal that is
   lost or has queued alerts, whether it is lost, its last heartbeat while
-  lost, and its queued alerts.
+  lost, and its queued alerts, each with the title prefixes it has already
+  been delivered to. It never holds device keys.
   - At startup a lost principal stays lost until its first heartbeat after
     the restart, which sends restored, even if a longer `timeout` would now
-    cover its last heartbeat. Queued alerts are sent in order as before.
-    Healthy principals start their grace period as above. Saved principals
+    cover its last heartbeat or the clock is behind the saved time. Queued
+    alerts are sent in order as before. Healthy principals start their grace period as above. Saved principals
     that are no longer configured are dropped and removed from the file at
     the first check.
   - A missing file is no saved state. An invalid file is logged at WARN and

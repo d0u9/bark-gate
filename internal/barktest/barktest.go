@@ -131,6 +131,7 @@ type Sent struct {
 type Sender struct {
 	mu   sync.Mutex
 	err  error
+	keys map[string][]error // the outcomes of the next sends to each key
 	sent []Sent
 }
 
@@ -141,6 +142,15 @@ func (s *Sender) Send(_ context.Context, keys []string, m push.Message) error {
 	if s.err != nil {
 		return s.err
 	}
+	for _, k := range keys {
+		errs := s.keys[k]
+		if len(errs) > 1 {
+			s.keys[k] = errs[1:]
+		}
+		if len(errs) > 0 && errs[0] != nil {
+			return errs[0]
+		}
+	}
 	s.sent = append(s.sent, Sent{keys, m})
 	return nil
 }
@@ -150,6 +160,17 @@ func (s *Sender) SetErr(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.err = err
+}
+
+// SetKeyErr sets the outcomes of later sends to key, one per send; the last
+// one repeats, and nil is a success.
+func (s *Sender) SetKeyErr(key string, errs ...error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.keys == nil {
+		s.keys = map[string][]error{}
+	}
+	s.keys[key] = errs
 }
 
 // All returns every recorded send.

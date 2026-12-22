@@ -123,7 +123,7 @@ func (c *Client) Send(ctx context.Context, deviceKeys []string, m push.Message) 
 	case 0:
 		return nil
 	case len(deviceKeys):
-		return errors.New("upstream: every device key rejected the push")
+		return fmt.Errorf("upstream: %w", push.ErrRejected)
 	}
 	// bark-server already delivered to the other keys.
 	return fmt.Errorf("upstream: %w", push.ErrPartial)

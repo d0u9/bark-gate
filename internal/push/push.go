@@ -11,7 +11,8 @@ import (
 // Sender delivers one message to a set of device keys.
 type Sender interface {
 	// Send returns nil only if every key accepted the message. An error
-	// wrapping ErrPartial means some keys did and some did not.
+	// wrapping ErrPartial means some keys did and some did not; one
+	// wrapping ErrRejected means bark-server answered and none did.
 	Send(ctx context.Context, deviceKeys []string, m Message) error
 }
 
@@ -21,23 +22,11 @@ type Delivery struct {
 	Prefix string
 }
 
-// SendDeliveries reports partial delivery if any recipient accepted an alert.
-func SendDeliveries(ctx context.Context, sender Sender, deliveries []Delivery, m Message) error {
-	var failures error
-	delivered := false
-	for _, delivery := range deliveries {
-		err := sender.Send(ctx, delivery.Keys, m.WithTitlePrefix(delivery.Prefix))
-		delivered = delivered || err == nil || errors.Is(err, ErrPartial)
-		failures = errors.Join(failures, err)
-	}
-	if failures != nil && delivered {
-		return errors.Join(ErrPartial, failures)
-	}
-	return failures
-}
-
 // ErrPartial marks a send that reached some device keys but not all.
 var ErrPartial = errors.New("some device keys rejected the push")
+
+// ErrRejected marks a send that bark-server answered but every key rejected.
+var ErrRejected = errors.New("every device key rejected the push")
 
 // Message is what bark-gate sends upstream: the sender's content fields plus
 // the policy's forced fields.

@@ -39,7 +39,10 @@ type Options struct {
 type alert struct {
 	Lost     bool      `json:"lost"`
 	LastSeen time.Time `json:"last_seen"`
-	failed   bool      // an earlier send failed; logged once
+	// Delivered holds the title prefixes of the deliveries already sent; a
+	// target has one delivery per prefix. Device keys are never saved.
+	Delivered []string `json:"delivered,omitempty"`
+	failed    bool     // an earlier send failed; logged once
 }
 
 func (a alert) word() string {
@@ -56,6 +59,7 @@ type state struct {
 	Target
 	last    time.Time
 	lost    bool    // the state the latest alert reports, sent or not
+	waiting bool    // lost before the restart, no heartbeat since
 	pending []alert // alerts not yet sent, oldest first
 }
 
@@ -81,7 +85,6 @@ type Watchdog struct {
 	sender  push.Sender
 	log     *slog.Logger
 	file    string
-	start   time.Time
 	targets map[string]*state
 	dirty   bool // state changed since the last save
 }
@@ -91,7 +94,7 @@ type Watchdog struct {
 // state file records as lost stays lost until its next heartbeat. The only
 // errors are those of CheckStateFile.
 func New(targets []Target, sender push.Sender, start time.Time, opt Options) (*Watchdog, error) {
-	w := &Watchdog{sender: sender, log: opt.Logger, file: opt.StateFile, start: start, targets: map[string]*state{}}
+	w := &Watchdog{sender: sender, log: opt.Logger, file: opt.StateFile, targets: map[string]*state{}}
 	if w.log == nil {
 		w.log = slog.New(slog.DiscardHandler)
 	}
@@ -118,7 +121,7 @@ func (w *Watchdog) restore(saved map[string]record) {
 			continue
 		}
 		if r.Lost {
-			s.lost, s.last = true, r.LastSeen
+			s.lost, s.waiting, s.last = true, true, r.LastSeen
 		}
 		for _, a := range r.Pending {
 			a.failed = true // delayed by the restart; its success is logged
@@ -141,8 +144,10 @@ func Interval(targets []Target) time.Duration {
 func (w *Watchdog) Beat(principal string, now time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if s := w.targets[principal]; s != nil && now.After(s.last) {
-		s.last = now
+	// The first heartbeat after a restart counts whatever the clock says: a
+	// host without a battery-backed clock can start before the saved time.
+	if s := w.targets[principal]; s != nil && (s.waiting || now.After(s.last)) {
+		s.last, s.waiting = now, false
 	}
 }
 
@@ -150,8 +155,9 @@ func (w *Watchdog) Beat(principal string, now time.Time) {
 // each target's queued alerts in order, then saves the state if it changed.
 // An alert stays queued until it is sent, so alerts are delayed by an
 // upstream outage but never lost, even if the state changes back meanwhile.
-// An alert that reached only some device keys counts as sent, so the others
-// are not alerted again. Every change and failure is logged.
+// An alert goes out once per title prefix, and only the deliveries that
+// failed are retried. Device keys that reject an alert which reached others are
+// not alerted again. Every change and failure is logged.
 func (w *Watchdog) Check(ctx context.Context, now time.Time) {
 	// Send without the lock, so heartbeats are not blocked by a slow upstream.
 	// Only Check changes pending; it must not run concurrently with itself.
@@ -168,8 +174,8 @@ func (w *Watchdog) queue(now time.Time) []*state {
 	var jobs []*state
 	for _, s := range w.targets {
 		// A target lost before the restart needs a heartbeat since then to
-		// recover, even if a longer timeout now covers its last one.
-		silent := now.Sub(s.last) > s.Timeout || (s.lost && s.last.Before(w.start))
+		// recover, whatever the timeout and the clock now say.
+		silent := s.waiting || now.Sub(s.last) > s.Timeout
 		if silent != s.lost {
 			a := alert{Lost: silent, LastSeen: s.last}
 			s.lost = silent
@@ -188,34 +194,70 @@ func (w *Watchdog) queue(now time.Time) []*state {
 	return jobs
 }
 
-// send sends s's queued alerts in order, stopping at the first failure.
+// send sends s's queued alerts and keeps those with deliveries still to make.
+// A failed delivery holds back later alerts for the same recipients only, so
+// each recipient gets alerts in order and none blocks another.
 func (w *Watchdog) send(ctx context.Context, s *state) {
-	w.mu.Lock()
-	alerts := slices.Clone(s.pending)
-	w.mu.Unlock()
-	for _, a := range alerts {
-		err := push.SendDeliveries(ctx, w.sender, s.Deliveries, s.message(a))
-		partial := errors.Is(err, push.ErrPartial)
-		w.mu.Lock()
-		switch {
-		case err != nil && !partial:
-			if !a.failed {
-				w.log.Warn("watchdog alert failed", append(w.attrs(s, a), "error", err.Error())...)
-			}
-			s.pending[0].failed = true
-		case partial:
-			w.log.Warn("watchdog alert partially delivered", append(w.attrs(s, a), "error", err.Error())...)
-		case a.failed:
-			w.log.Info("watchdog alert sent", w.attrs(s, a)...)
+	blocked := map[string]bool{}
+	var queued []alert
+	for _, a := range s.pending {
+		if !w.deliver(ctx, s, &a, blocked) {
+			queued = append(queued, a)
 		}
-		if err == nil || partial {
-			s.pending = s.pending[1:]
+	}
+	if len(queued) != len(s.pending) {
+		w.dirty = true
+	}
+	s.pending = queued
+}
+
+// deliver makes a's outstanding deliveries, except to blocked prefixes, and
+// reports whether a is finished. It adds the prefixes that failed to blocked.
+func (w *Watchdog) deliver(ctx context.Context, s *state, a *alert, blocked map[string]bool) (finished bool) {
+	var failures, partial error
+	retry := false // something other than a rejection is outstanding
+	for _, d := range s.Deliveries {
+		if slices.Contains(a.Delivered, d.Prefix) {
+			continue
+		}
+		if blocked[d.Prefix] {
+			retry = true
+			continue
+		}
+		err := w.sender.Send(ctx, d.Keys, s.message(*a).WithTitlePrefix(d.Prefix))
+		if err == nil || errors.Is(err, push.ErrPartial) {
+			a.Delivered = append(a.Delivered, d.Prefix)
 			w.dirty = true
+			partial = errors.Join(partial, err)
+			continue
 		}
-		w.mu.Unlock()
-		if err != nil && !partial {
-			return // keep this and later alerts queued, in order
-		}
+		blocked[d.Prefix] = true
+		failures = errors.Join(failures, err)
+		retry = retry || !errors.Is(err, push.ErrRejected)
+	}
+	if failures != nil && !retry && len(a.Delivered) > 0 {
+		// Only rejections are left and others got the alert: a partial delivery.
+		// Nothing was held back, so blocked has only this call's failures.
+		partial, failures = errors.Join(partial, failures), nil
+		clear(blocked)
+	}
+	finished = failures == nil && !retry
+	w.logDelivery(s, a, finished, partial, failures)
+	return finished
+}
+
+// logDelivery logs the outcome of one deliver call. An alert's first failure
+// is logged, not its repeats.
+func (w *Watchdog) logDelivery(s *state, a *alert, finished bool, partial, failures error) {
+	if partial != nil {
+		w.log.Warn("watchdog alert partially delivered", append(w.attrs(s, *a), "error", partial.Error())...)
+	}
+	if failures != nil && !a.failed {
+		w.log.Warn("watchdog alert failed", append(w.attrs(s, *a), "error", failures.Error())...)
+		a.failed = true
+	}
+	if finished && partial == nil && a.failed {
+		w.log.Info("watchdog alert sent", w.attrs(s, *a)...)
 	}
 }
 

@@ -106,7 +106,7 @@ func checkFailure(t *testing.T, name string, err error) {
 }
 
 // A batch where only some keys fail is a partial failure: bark-server has
-// already delivered to the rest. A batch where every key fails is not.
+// already delivered to the rest. A batch where every key fails is a rejection.
 func TestSendPartial(t *testing.T) {
 	for name, tc := range map[string]struct {
 		codes   []int
@@ -121,6 +121,9 @@ func TestSendPartial(t *testing.T) {
 		checkFailure(t, name, err)
 		if errors.Is(err, push.ErrPartial) != tc.partial {
 			t.Errorf("%s: partial = %v, want %v (%v)", name, !tc.partial, tc.partial, err)
+		}
+		if errors.Is(err, push.ErrRejected) == tc.partial {
+			t.Errorf("%s: rejected = %v, want %v (%v)", name, tc.partial, !tc.partial, err)
 		}
 	}
 }

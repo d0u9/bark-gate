@@ -350,8 +350,8 @@ A path nobody uses can break without anyone noticing. A principal with a
   alert counts as sent and is not repeated; the rejection is logged. Fix the
   stale device key in the config.
 - Alerts to several audiences use deduplicated device keys and one push per
-  distinct audience title prefix. A device in multiple audiences uses the first
-  audience in `notify`. The prefix is applied to the alert title, including a
+  distinct audience title prefix. If one of these pushes fails, only that push
+  is retried. A device in multiple audiences uses the first audience in `notify`. The prefix is applied to the alert title, including a
   custom title, and is the entire title if the alert has no custom title.
 - Heartbeats and pushes have separate rate limit buckets, both at the
   principal's `rate`.

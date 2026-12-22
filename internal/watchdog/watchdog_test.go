@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -128,12 +129,8 @@ func TestCustomAlertTitlesWithAudiencePrefixes(t *testing.T) {
 	check(t, w, 11*time.Minute)
 	w.Beat(target.Principal, t0.Add(12*time.Minute))
 	check(t, w, 13*time.Minute)
-	var titles []string
-	for _, sent := range f.All() {
-		titles = append(titles, sent.Msg.Title)
-	}
-	if want := []string{"Monitor Offline", "Offline", "Monitor Online", "Online"}; !reflect.DeepEqual(titles, want) {
-		t.Errorf("alert titles: got %q, want %q", titles, want)
+	if want := []string{"Monitor Offline", "Offline", "Monitor Online", "Online"}; !slices.Equal(titles(f), want) {
+		t.Errorf("alert titles: got %q, want %q", titles(f), want)
 	}
 }
 
@@ -222,5 +219,149 @@ func TestPartialDeliveryIsNotRepeated(t *testing.T) {
 	check(t, w, 13*time.Minute)
 	if len(f.All()) != 0 {
 		t.Errorf("alert sent again: %v", f.All())
+	}
+}
+
+// twoPrefixes is target with one delivery per title prefix: "A" and "B".
+func twoPrefixes() Target {
+	target := target
+	target.Deliveries = []push.Delivery{
+		{Keys: []string{"EXAMPLEDEVICEKEY1"}, Prefix: "A"},
+		{Keys: []string{"EXAMPLEDEVICEKEY2"}, Prefix: "B"},
+	}
+	return target
+}
+
+// titles returns the title of every send; without custom titles it is the
+// prefix of the delivery.
+func titles(f *barktest.Sender) []string {
+	var out []string
+	for _, s := range f.All() {
+		out = append(out, s.Msg.Title)
+	}
+	return out
+}
+
+// A delivery that failed is retried alone, also after a restart, and does not
+// hold back later alerts to the other recipients (spec §5).
+func TestOnlyFailedDeliveryIsRetried(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "watchdog.json")
+	w, f, log := start(t, file, 0, twoPrefixes())
+	f.SetKeyErr("EXAMPLEDEVICEKEY2", errors.New("upstream: timeout"))
+	check(t, w, 11*time.Minute)
+	w.Beat("host-a-monitor", t0.Add(12*time.Minute))
+	check(t, w, 13*time.Minute)
+	if got := titles(f); !slices.Equal(got, []string{"A", "A"}) {
+		t.Fatalf("during the failure: sent to %q", got)
+	}
+	if logged(t, log, "watchdog alert partially delivered") {
+		t.Error("timeout logged as a partial delivery")
+	}
+
+	w, f, _ = start(t, file, 14*time.Minute, twoPrefixes())
+	check(t, w, 15*time.Minute)
+	check(t, w, 16*time.Minute)
+	want := []string{
+		"host-a-monitor: heartbeat lost, last seen 2026-01-02T03:04:05Z",
+		"host-a-monitor: heartbeat restored, last seen 2026-01-02T03:16:05Z",
+	}
+	if !slices.Equal(titles(f), []string{"B", "B"}) || !slices.Equal(bodies(f), want) {
+		t.Errorf("after restart: sent %q to %q", bodies(f), titles(f))
+	}
+	if s := saved(t, file); len(s) != 0 {
+		t.Errorf("state after delivery: %v", s)
+	}
+}
+
+// Recipients who reject an alert that others got are not alerted again.
+func TestRejectedDeliveryIsNotRepeated(t *testing.T) {
+	w, f, log := start(t, "", 0, twoPrefixes())
+	f.SetKeyErr("EXAMPLEDEVICEKEY2", fmt.Errorf("upstream: %w", push.ErrRejected))
+	check(t, w, 11*time.Minute)
+	f.SetKeyErr("EXAMPLEDEVICEKEY2", nil)
+	check(t, w, 12*time.Minute)
+	if got := titles(f); !slices.Equal(got, []string{"A"}) {
+		t.Errorf("sent to %q", got)
+	}
+	if !logged(t, log, "watchdog alert partially delivered") {
+		t.Error("partial delivery not logged")
+	}
+}
+
+// An alert everyone rejected reached nobody, so it is retried.
+func TestAlertRejectedByAllIsRetried(t *testing.T) {
+	w, f, _ := start(t, "", 0, twoPrefixes())
+	f.SetErr(push.ErrRejected)
+	check(t, w, 11*time.Minute)
+	f.SetErr(nil)
+	check(t, w, 12*time.Minute)
+	if got := titles(f); !slices.Equal(got, []string{"A", "B"}) {
+		t.Errorf("sent to %q", got)
+	}
+}
+
+// Progress made on an alert already in the state file is saved too, so a
+// restart does not repeat a delivery.
+func TestDeliveryProgressSurvivesRestart(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "watchdog.json")
+	w, f, _ := start(t, file, 0, twoPrefixes())
+	f.SetErr(errors.New("upstream: timeout"))
+	check(t, w, 11*time.Minute)
+	f.SetErr(nil)
+	f.SetKeyErr("EXAMPLEDEVICEKEY2", errors.New("upstream: timeout"))
+	check(t, w, 12*time.Minute)
+
+	w, f, _ = start(t, file, 13*time.Minute, twoPrefixes())
+	check(t, w, 14*time.Minute)
+	if got := titles(f); !slices.Equal(got, []string{"B"}) {
+		t.Errorf("after restart: sent to %q", got)
+	}
+}
+
+// queueTwo returns a watchdog whose lost and restored alerts are both queued.
+func queueTwo(t *testing.T) (*Watchdog, *barktest.Sender) {
+	t.Helper()
+	w, f, _ := start(t, "", 0, twoPrefixes())
+	f.SetErr(errors.New("upstream: timeout"))
+	check(t, w, 11*time.Minute)
+	w.Beat("host-a-monitor", t0.Add(12*time.Minute))
+	check(t, w, 13*time.Minute)
+	f.SetErr(nil)
+	return w, f
+}
+
+// bodiesTo returns the bodies sent under title.
+func bodiesTo(f *barktest.Sender, title string) []string {
+	var out []string
+	for _, s := range f.All() {
+		if s.Msg.Title == title {
+			out = append(out, s.Msg.Body)
+		}
+	}
+	return out
+}
+
+// A later alert never overtakes one the same recipients still wait for, even
+// if bark-server recovers within one check.
+func TestAlertsStayInOrderPerPrefix(t *testing.T) {
+	w, f := queueTwo(t)
+	f.SetKeyErr("EXAMPLEDEVICEKEY2", errors.New("upstream: timeout"), nil)
+	check(t, w, 14*time.Minute)
+	if got := bodiesTo(f, "B"); len(got) != 0 {
+		t.Fatalf("overtook the failed alert: %q", got)
+	}
+	check(t, w, 15*time.Minute)
+	if a, b := bodiesTo(f, "A"), bodiesTo(f, "B"); len(a) != 2 || !slices.Equal(a, b) {
+		t.Errorf("A got %q, B got %q", a, b)
+	}
+}
+
+// A rejection that settles an alert does not hold back the next one.
+func TestSettledRejectionDoesNotBlock(t *testing.T) {
+	w, f := queueTwo(t)
+	f.SetKeyErr("EXAMPLEDEVICEKEY2", push.ErrRejected, nil)
+	check(t, w, 14*time.Minute)
+	if got := bodiesTo(f, "B"); !slices.Equal(got, bodiesTo(f, "A")[1:]) {
+		t.Errorf("B got %q", got)
 	}
 }

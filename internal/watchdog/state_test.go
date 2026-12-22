@@ -235,3 +235,25 @@ func TestCheckStateFile(t *testing.T) {
 		t.Errorf("files left behind: %v", entries)
 	}
 }
+
+// A host without a battery-backed clock can restart with a time before the
+// saved last heartbeat. Only a heartbeat restores the principal (spec §5).
+func TestClockBehindSavedState(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "watchdog.json")
+	w, _, _ := start(t, file, 0, target)
+	check(t, w, 11*time.Minute)
+
+	w, f, _ := start(t, file, -3*time.Hour, target)
+	check(t, w, -3*time.Hour+time.Minute)
+	check(t, w, 12*time.Minute) // the clock is corrected
+	if len(f.All()) != 0 {
+		t.Fatalf("alert without a heartbeat: %q", bodies(f))
+	}
+
+	w, f, _ = start(t, file, -3*time.Hour, target)
+	w.Beat("host-a-monitor", t0.Add(-3*time.Hour+time.Minute))
+	check(t, w, -3*time.Hour+2*time.Minute)
+	if want := []string{"host-a-monitor: heartbeat restored, last seen 2026-01-02T00:05:05Z"}; !reflect.DeepEqual(bodies(f), want) {
+		t.Errorf("got %q, want %q", bodies(f), want)
+	}
+}
