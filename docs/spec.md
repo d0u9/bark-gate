@@ -543,7 +543,7 @@ item and the key, but never prints a secret value.
 ## 11. Technology and releases
 
 - Written in Go, using only the standard library, except for YAML parsing
-  (`gopkg.in/yaml.v3` is allowed). Builds into a single static binary, with a
+  (`go.yaml.in/yaml/v3` is allowed). Builds into a single static binary, with a
   memory target of about 10 MB.
 - Releases: GitHub Releases, for four platforms: `linux/amd64`, `linux/arm64`,
   `darwin/amd64`, `darwin/arm64`.

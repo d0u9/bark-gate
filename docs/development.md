@@ -184,7 +184,7 @@ instantiation of each generic rule.
 
 - **Look before writing.** Go standard library first (`slices`, `maps`,
   `strings`, `cmp`, `os.CopyFS` …), then this repository, then
-  `gopkg.in/yaml.v3`.
+  `go.yaml.in/yaml/v3`.
 - **Golden files change only on purpose.** An update is explicit, and its
   commit says why each changed file changed. A golden file nothing produces
   any more is an error. Golden files contain invented data only.
@@ -210,7 +210,7 @@ Extends the baseline "Guards and known violations" section of AGENTS.md.
   | Guard | Checks |
   | --- | --- |
   | `TestDependencyDirection` | The import table; no `net/http` in domain packages |
-  | `TestModuleDependencies` | `go.mod` requires only `gopkg.in/yaml.v3` |
+  | `TestModuleDependencies` | `go.mod` requires only `go.yaml.in/yaml/v3` |
   | `TestFunctionLength` | At most 60 lines |
   | `TestSideEffects` | File writes, processes, direct output and the log backend stay with their owners |
   | `TestNoHostPaths` | No host path in source |

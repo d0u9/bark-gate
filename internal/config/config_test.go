@@ -175,6 +175,7 @@ func TestLoadRejects(t *testing.T) {
 		"secret as principal":   {"bob-shortcut:", "EXAMPLETOKENURL00000000000000000077:", "principals.<invalid name>:"},
 		"secret as set key":     {"set: {group: monitor}", "set: {EXAMPLETOKENURL00000000000000000055: x}", "heartbeat.set:"},
 		"syntax":                {"via: url", "via: [SECRETx", "invalid YAML"},
+		"list as key, merge":    {valid, "? [SECRETx]\n: 1\n<<: {listen: a}\n", "invalid YAML"},
 		"empty":                 {valid, "", "config is empty"},
 		"second document":       {"    via: url\n", "    via: url\n---\nlisten: SECRETx\n", "single YAML document"},
 		"prefix is a token":     {"prefix: EXAMPLEPREFIX", "prefix: EXAMPLETOKENURL00000000000000000000", "upstream.prefix:"},

@@ -104,8 +104,8 @@ func TestModuleDependencies(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range mod.Require {
-		if r.Path != "gopkg.in/yaml.v3" {
-			t.Errorf("go.mod requires %s; only gopkg.in/yaml.v3 is allowed (spec §11)", r.Path)
+		if r.Path != "go.yaml.in/yaml/v3" {
+			t.Errorf("go.mod requires %s; only go.yaml.in/yaml/v3 is allowed (spec §11)", r.Path)
 		}
 	}
 }

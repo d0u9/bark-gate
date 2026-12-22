@@ -93,7 +93,7 @@ pass. If a change seems to require it, stop and ask the maintainer.**
      errors.
    - Pitfalls: `net/http` client errors include the full request URL, which
      contains `upstream.prefix`; never log or return them unsanitized.
-     yaml.v3 type errors can quote the offending value; config errors are
+     yaml type errors can quote the offending value; config errors are
      rebuilt as "item and key", never passed through.
 5. **Opaque upstream** (§4, §6, §16). For pushes and heartbeats the client
    gets `{"ok":true}`, 204 or an empty 502; no upstream body, status text or
@@ -115,7 +115,7 @@ pass. If a change seems to require it, stop and ask the maintainer.**
    `X-Content-Type-Options: nosniff`. The only exceptions are the bodiless
    responses net/http writes before any handler runs (400 for a malformed
    request, 431 for oversized headers, `OPTIONS *`).
-8. **Dependencies** (§11). Only the standard library, plus `gopkg.in/yaml.v3`.
+8. **Dependencies** (§11). Only the standard library, plus `go.yaml.in/yaml/v3`.
    - Guard: a test fails if `go.mod` requires any other module.
 
 <!-- agents-baseline begin modules=data-persistence,model-integrity,patterns,logging,changing-code,versions,language,guards,scope-of-action,token-economy sum=bd0a91ddde7d -->

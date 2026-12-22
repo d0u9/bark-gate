@@ -1,7 +1,7 @@
 // Package config reads and validates the YAML configuration (spec §7).
 //
 // Errors name the item and key, never a value: the file holds secrets, and
-// yaml.v3's own errors can quote values, so they are never passed through.
+// the yaml package's errors can quote values, so they are never passed through.
 package config
 
 import (
@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/d0u9/bark-gate/internal/access"
 	"github.com/d0u9/bark-gate/internal/push"
